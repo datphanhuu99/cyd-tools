@@ -8,7 +8,8 @@ App Android (central) ↔ tool `nav` trên CYD (peripheral). Điện thoại là
 - Service: `6e9a0001-5c1d-4f2b-9a3e-7c0d1a2b3c4d`
 - `RX` (điện thoại → CYD, Write Without Response): `6e9a0002-5c1d-4f2b-9a3e-7c0d1a2b3c4d`
 - `TX` (CYD → điện thoại, Notify): `6e9a0003-5c1d-4f2b-9a3e-7c0d1a2b3c4d`
-- Điện thoại xin MTU 247 sau khi kết nối.
+- Điện thoại xin MTU 247 sau khi kết nối, rồi bật notify TX (CCCD). CYD gửi HELLO ngay khi notify được bật
+  (notify trước đó không tới được điện thoại).
 
 ## Đóng gói (cả 2 chiều)
 Mỗi lần ghi / notify là một **gói**: `[seq u8][flags u8][payload...]`
@@ -49,5 +50,5 @@ Bản tin có `anchor` khác anchor hiện tại của bản đồ đang hiển 
 | 0x83 | ACK_MAP | `anchor u16` – CYD đã nhận đủ bản đồ |
 
 ## Giới hạn
-- CYD giữ tối đa ~6000 điểm đường + 2000 điểm lộ trình; điện thoại rút gọn (Douglas-Peucker ~1–2 m) và ưu tiên lớp đường lớn nếu vượt.
+- CYD giữ tối đa ~6000 điểm đường (pool 8000 điểm / 1500 way: bản cũ + mới ≤ 8000 thì đổi không nháy) + 2000 điểm lộ trình; điện thoại rút gọn (Douglas-Peucker ~1–2 m) và ưu tiên lớp đường lớn nếu vượt.
 - POS 1–5 Hz.

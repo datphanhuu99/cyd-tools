@@ -12,6 +12,7 @@ một **launcher** (app factory) chọn tool từ thẻ SD, cùng các tool ch�
 | `components/cyd_link` | Giao thức USB-serial `CYD*` (cho `scripts/cyd-push.py`), app nhận sự kiện qua callback. Không LVGL |
 | `launcher/` | App factory: chỉ còn UI (danh sách, xác nhận, thanh tiến trình). File trùng SHA256 với fw trong `ota_0` (✓) thì chạy luôn |
 | `tools/comm/` | UART / CAN (TWAI) / I2C scan → `comm.bin` |
+| `tools/nav/` | Màn dẫn đường BLE (bản đồ heading-up từ điện thoại) → `nav.bin` |
 | `partitions.csv` | Bảng phân vùng chung (mọi app dùng chung) |
 | `sd-example/` | Mẫu nội dung thẻ SD |
 
@@ -104,6 +105,30 @@ Chỉ một chế độ chạy tại một thời điểm; **đổi tab = nhả 
   gửi kiểu cansend: `123#DEADBEEF`, `1ABCDEF0#01` (ID > 3 ký tự = 29 bit), `123#R` (RTR). Cần tắt `L` để gửi.
 - I2C: quét 0x08–0x77 ở 100 kHz, in bảng địa chỉ.
 - Mọi dữ liệu RX/TX + trạng thái ghi vào `/sd/comm/log/NNNN.txt`.
+
+## Tool nav — dẫn đường qua BLE
+Không dùng chân ngoài. Điện thoại (app `android/` hoặc `scripts/nav-sim.py`) gửi bản đồ cục bộ, lộ trình, vị trí/hướng,
+chỉ dẫn rẽ theo `docs/nav-protocol.md`; CYD chỉ vẽ.
+- BLE peripheral NimBLE (controller chỉ BLE, trả RAM Classic), tên `CYD-Nav`, MTU 247, RX Write-Without-Response,
+  TX Notify. Gói được ghép trong task riêng (callback NimBLE chỉ đẩy vào hàng đợi). Mất kết nối → quảng bá lại,
+  giữ bản đồ cũ, hiện "Waiting for phone (CYD-Nav)". HELLO gửi khi điện thoại bật notify TX; ZOOM khi bấm nút.
+- Bản đồ heading-up, marker ở (160,175), bán kính 100/200/500 m (nút góc dưới phải) = từ marker tới mép dưới
+  thanh thông tin. Vẽ thẳng vào buffer từng phần của LVGL (`LV_EVENT_DRAW_MAIN` + `lv_draw_line`), không canvas.
+  Lọc đoạn ngoài khung + cắt Liang-Barsky. Vẽ lại khi có POS, tối đa ~14 fps.
+- Kho: pool 8000 điểm đường / 1500 way / 3000 điểm lộ trình (heap, ~50 KB). Bản mới ghi sau bản đang vẽ, đổi khi
+  MAP_END (không nháy) nếu cũ + mới ≤ 8000 điểm; không thì bỏ bản cũ sớm.
+- Thanh trên: mũi tên rẽ, khoảng cách tới điểm rẽ, tên đường, còn lại/ETA. Dưới trái: trạng thái BLE, tốc độ, ← Launcher.
+- Config: `{"nav": {"zoom": 200, "nav_demo": 0}}`. Log heap/thời gian vẽ mỗi 10 s ra UART0 + `/sd/nav/log/`.
+- Số đo (board thật): `nav.bin` 743 KB (ota_0 2.9 MB). Heap rảnh sau BLE+UI ~39 KB (min ~30 KB).
+  Vẽ: ~15–21 ms/khung với 900 điểm, ~55 ms với 6068 điểm ở zoom 200.
+- **Demo không cần điện thoại**: `"nav_demo": 1` trong config.json, hoặc build với `CONFIG_NAV_DEMO=y`
+  (menuconfig "CYD Nav"); bơm cùng cảnh giả lập với nav-sim vào hàng đợi gói.
+- **Giả lập điện thoại trên PC** (cần adapter BLE, `pip install bleak`):
+  ```sh
+  scripts/nav-sim.py                         # lưới phố 100 m, lộ trình chữ L, POS 5 Hz, lặp mãi
+  scripts/nav-sim.py --laps 2 --grid 50 --half 1350 --chunk 242   # ~6000 điểm: thử giới hạn + đổi bản đồ
+  ```
+  In HELLO / ZOOM / ACK_MAP nhận từ CYD. BlueZ hay báo MTU 23 → gói 18 B (chậm); CYD log `mtu 247` thì ép `--chunk 242`.
 
 ## Build
 Xem `AGENTS.md`.

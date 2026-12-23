@@ -14,11 +14,12 @@ Phụ thuộc một chiều, chỉ `cyd_ui` được include LVGL. Sơ đồ + h
 ```sh
 idf -C launcher   -B launcher/build   build
 idf -C tools/comm -B tools/comm/build build
+idf -C tools/nav  -B tools/nav/build  build   # demo: sdkconfig có CONFIG_NAV_DEMO=y, -B tools/nav/build-demo
 # chép ra _out
 O=/mnt/workspace/datphan/project/_out/esp
 cp launcher/build/bootloader/bootloader.bin $O/launcher-bootloader.bin
 cp launcher/build/partition_table/partition-table.bin $O/launcher-partition-table.bin
-cp launcher/build/launcher.bin $O/ && cp tools/comm/build/comm.bin $O/
+cp launcher/build/launcher.bin $O/ && cp tools/comm/build/comm.bin tools/nav/build/nav.bin $O/
 ```
 `idf` = `~/.local/bin/idf` (image `builder-esp:v4.4.8`). Sửa `sdkconfig.defaults` → xoá `<app>/sdkconfig` rồi build lại.
 
