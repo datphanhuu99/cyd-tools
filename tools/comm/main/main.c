@@ -14,10 +14,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cyd.h"
+#include "nvs.h"
 #include "driver/gpio.h"
 #include "driver/i2c.h"
 #include "driver/twai.h"
 #include "driver/uart.h"
+#include "esp_intr_alloc.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/ringbuf.h"
@@ -45,6 +47,8 @@ static lv_obj_t *s_can_con, *s_can_lbl, *s_can_rate, *s_can_id, *s_can_mask, *s_
 static lv_obj_t *s_i2c_lbl;
 static volatile bool s_pc; /* đang chuyển tiếp về PC */
 static int s_pc_baud = 115200;
+static volatile bool s_pc_flush;
+static lv_obj_t *s_pc_btn; /* pc_task xả buffer UART0 */
 
 static const int BAUDS[] = {9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600};
 #define NBAUD (sizeof BAUDS / sizeof BAUDS[0])
@@ -298,6 +302,8 @@ static esp_err_t can_start(int kbps, bool listen, uint32_t id, uint32_t mask)
     twai_general_config_t g =
         TWAI_GENERAL_CONFIG_DEFAULT(PIN_A, PIN_B, listen ? TWAI_MODE_LISTEN_ONLY : TWAI_MODE_NORMAL);
     g.rx_queue_len = 32;
+    /* ngắt mức 1 đã hết (UART0/1, SPI màn + SD, timer...) -> cho phép mức 1-3 */
+    g.intr_flags = ESP_INTR_FLAG_LOWMED;
     twai_timing_config_t t = can_timing(kbps);
     twai_filter_config_t f = TWAI_FILTER_CONFIG_ACCEPT_ALL();
     if (mask) { /* bộ lọc đơn: bit mask = 1 -> phải khớp */
@@ -435,6 +441,7 @@ static void can_send_cb(lv_event_t *e)
     else set_status("TX loi: %s", esp_err_to_name(r));
 }
 
+static void pc_enable(bool on);
 /* ---------- slcan từ PC ---------- */
 static int s_slc_kbps = 500;
 
@@ -521,6 +528,12 @@ static void pc_task(void *arg)
     int ln = 0;
     for (;;) {
         int n = uart_read_bytes(PCU, buf, sizeof buf, pdMS_TO_TICKS(20));
+        if (s_pc_flush) {
+            s_pc_flush = false;
+            uart_flush_input(PCU);
+            ln = 0;
+            continue;
+        }
         if (n <= 0 || !s_pc) continue;
         if (s_mode == MODE_UART) { /* cầu nối trong suốt */
             uart_write_bytes(UARTN, buf, n);
@@ -541,17 +554,52 @@ static void pc_task(void *arg)
     }
 }
 
+
+
+/* Gọi từ task UI: không đụng UART0 ở đây (pc_task đang giữ nó trong uart_read_bytes
+ * -> uart_flush_input sẽ chặn cả UI). pc_task tự xả buffer khi thấy cờ. */
+static int log_null(const char *fmt, va_list ap) { return 0; }
+
+static void pc_enable(bool on)
+{
+    static vprintf_like_t old_log;
+    if (on && !s_pc) {
+        s_pc_flush = true;
+        old_log = esp_log_set_vprintf(log_null); /* log ESP đi chung UART0 -> chặn hết */
+    }
+    if (!on && s_pc && old_log) esp_log_set_vprintf(old_log);
+    s_pc = on;
+    if (on) set_status("PC on (%d baud): UART=cau noi, CAN=slcan", s_pc_baud);
+    else set_status("PC off");
+}
+
+/* Nhớ trạng thái qua reset: mở cổng serial trên PC (DTR/RTS) thường reset board */
+static void pc_save(bool on)
+{
+    nvs_handle_t h;
+    if (nvs_open("comm", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "pc", on);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+static bool pc_saved(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (nvs_open("comm", NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, "pc", &v);
+        nvs_close(h);
+    }
+    return v;
+}
+
 static void pc_toggle_cb(lv_event_t *e)
 {
     bool on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
-    if (on) {
-        esp_log_level_set("*", ESP_LOG_NONE); /* log ESP đi chung UART0 -> tắt */
-        uart_flush_input(PCU);
-    }
-    s_pc = on;
-    if (!on) esp_log_level_set("*", ESP_LOG_INFO);
-    if (on) set_status("PC on (%d baud): UART=cau noi, CAN=slcan", s_pc_baud);
-    else set_status("PC off");
+    pc_save(on);
+    pc_enable(on);
 }
 
 /* ---------- I2C ---------- */
@@ -694,8 +742,8 @@ static void tab_changed_cb(lv_event_t *e)
     if (s_worker_busy) return;
     stop_all();
     con_clear();
-    static const char *hint[] = {"UART: TX=IO22 RX=IO27/IO35 - bam Start", "CAN: IO22->SN65 D, IO27<-SN65 R - bam Start",
-                                 "I2C: SDA=IO27 SCL=IO22 - bam Scan"};
+    static const char *hint[] = {"CN1: TX=IO22 RX=IO27 (P3: IO35 nghe) - Start", "CN1: IO22->SN65 D, IO27<-SN65 R, 3V3 - Go",
+                                 "CN1: SDA=IO27 SCL=IO22 3V3 - Scan"};
     lv_label_set_text(s_status, hint[lv_tabview_get_tab_act(s_tv)]);
 }
 
@@ -710,7 +758,7 @@ static void build_ui(void)
     lv_obj_align(s_status, LV_ALIGN_TOP_LEFT, 102, 9);
 
     /* Nút bật chuyển tiếp về PC qua USB */
-    lv_obj_t *pc = lv_btn_create(scr);
+    lv_obj_t *pc = s_pc_btn = lv_btn_create(scr);
     lv_obj_add_flag(pc, LV_OBJ_FLAG_CHECKABLE);
     lv_obj_set_size(pc, 46, 28);
     lv_obj_align(pc, LV_ALIGN_TOP_RIGHT, -2, 2);
@@ -767,7 +815,7 @@ static void build_ui(void)
     mk_btn(r, "Scan", i2c_scan_cb);
     lv_obj_t *l = lv_label_create(r);
     lv_obj_set_style_text_font(l, &lv_font_montserrat_12, 0);
-    lv_label_set_text(l, "SDA=IO27 SCL=IO22, pull-up 4k7");
+    lv_label_set_text(l, "CN1: SDA=IO27 SCL=IO22, 4k7");
     s_i2c_lbl = mk_console(t, NULL);
 
     s_kb = lv_keyboard_create(scr);
@@ -788,6 +836,12 @@ void app_main(void)
     uart_driver_install(PCU, 1024, 2048, 0, NULL, 0);
     uart_set_baudrate(PCU, s_pc_baud);
     xTaskCreate(pc_task, "pc", 4096, NULL, 6, NULL);
+    if (pc_saved()) {
+        cyd_lock(-1);
+        lv_obj_add_state(s_pc_btn, LV_STATE_CHECKED);
+        cyd_unlock();
+        pc_enable(true);
+    }
     cyd_lock(-1);
     build_ui();
     cyd_unlock();

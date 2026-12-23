@@ -59,6 +59,8 @@ Chỉ một chế độ chạy tại một thời điểm; **đổi tab = nhả 
 | IO35 | P3 (chỉ input) | RX thay thế (tick `RX=IO35`, nghe lén) | — | — |
 | 3V3 / GND | CN1 | GND chung | VCC 3V3, GND; CANH/CANL ra bus | VCC, GND, pull-up 4k7 |
 
+> P3 có IO21 = đèn nền màn hình, không nối gì vào. IO22 trên P3 là cùng chân với CN1.
+
 - UART: 8N1, chọn baud hoặc **Auto** (thử từng baud, chấm điểm theo tỉ lệ ký tự in được — cần thiết bị đang gửi text), gửi lệnh (+CRLF).
 - CAN: bitrate 25k…1M hoặc **Auto** (listen-only từng bitrate, nhận frame không lỗi bus), lọc ID/mask hex
   (mask=0 → nhận hết; ID > 0x7FF → lọc ID mở rộng), tick `L` = listen-only (không ACK),
