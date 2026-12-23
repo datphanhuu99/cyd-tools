@@ -2,7 +2,13 @@
 
 Mục đích: launcher + tool firmware cho CYD ESP32-2432S028R. Xem README.md (phân vùng, sơ đồ chân).
 
-Stack: ESP-IDF v4.4.8 (C), LVGL 8.3 qua IDF component manager (`components/cyd_common/idf_component.yml`).
+Stack: ESP-IDF v4.4.8 (C), LVGL 8.3 qua IDF component manager (`components/cyd_ui/idf_component.yml`).
+
+## Cấu trúc
+`components/`: `cyd_bsp` (chân, màn, touch thô, LED) → `cyd_sys` (NVS, SD, config, log, boot) →
+`cyd_ui` (LVGL, hiệu chỉnh, `cyd.h`/`cyd_init`) ; `cyd_fwstore` (kho /sd/fw, nạp ota_0) → `cyd_link` (giao thức USB).
+Phụ thuộc một chiều, chỉ `cyd_ui` được include LVGL. Sơ đồ + hướng dẫn tool mới: README.
+`launcher/` (UI trên fwstore + link), `tools/<tên>/`, `scripts/cyd-push.py` (phải tương thích dây với `cyd_link`).
 
 ## Build (chạy ở gốc repo — wrapper chỉ mount thư mục hiện tại vào Docker)
 ```sh
@@ -17,8 +23,12 @@ cp launcher/build/launcher.bin $O/ && cp tools/comm/build/comm.bin $O/
 `idf` = `~/.local/bin/idf` (image `builder-esp:v4.4.8`). Sửa `sdkconfig.defaults` → xoá `<app>/sdkconfig` rồi build lại.
 
 ## Thêm tool mới
-Copy `tools/comm` → `tools/<tên>`, đổi `project(<tên>)`, gọi `cyd_init("<tên>")` + `cyd_launcher_button()`.
-Giữ chung `partitions.csv`; app phải ≤ 2.9MB (ota_0).
+Xem README "Viết tool mới". Giữ chung `partitions.csv`; app phải ≤ 2.9MB (ota_0).
+
+## Kiểm trên board (/dev/ttyUSB0)
+Nạp launcher: `idf -C launcher -B launcher/build -p /dev/ttyUSB0 flash` (không `erase-flash`: NVS giữ hiệu chỉnh touch).
+`scripts/cyd-push.py --ls`, `scripts/cyd-push.py --run tools/comm/build/comm.bin`. Board in `CYDT ready|flash|ota0sha|crc32`
+(thời gian/heap) lên UART0. Launcher build với newlib nano: không dùng `%lld`/`%f` trong printf/log.
 
 ## Lệch chuẩn
 - Không lint/format tự động (chưa có `.clang-format` chung cho ESP); style 4 space, K&R.

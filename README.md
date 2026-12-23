@@ -5,11 +5,48 @@ một **launcher** (app factory) chọn tool từ thẻ SD, cùng các tool ch�
 
 | Thư mục | Nội dung |
 |---|---|
-| `components/cyd_common` | Màn ILI9341 + touch XPT2046 + LVGL 8.3, SD, `/sd/config.json`, log, `cyd_return_to_launcher()` |
-| `launcher/` | App factory: liệt kê `/sd/fw/*.bin`, chép vào `ota_0` (thanh tiến trình, verify), reboot. File trùng SHA256 với fw đang trong `ota_0` (đánh dấu ✓) thì chạy luôn, không ghi flash lại |
+| `components/cyd_bsp` | Phần cứng: sơ đồ chân, ILI9341, XPT2046 (đọc thô), LED RGB, đèn nền. Không LVGL/SD |
+| `components/cyd_sys` | NVS, mount SD, `/sd/config.json`, log SD, `cyd_return_to_launcher()`, đếm crash, giữ BOOT, ota_0 |
+| `components/cyd_ui` | LVGL 8.3: flush, touch + hiệu chỉnh (NVS), khoá, task, theme, nút ← Launcher; `cyd.h` + `cyd_init()` |
+| `components/cyd_fwstore` | Kho `/sd/fw/*.bin`: SHA256 so với ota_0, nạp file → ota_0, nhận file (tmp + CRC32 + rename). Không LVGL |
+| `components/cyd_link` | Giao thức USB-serial `CYD*` (cho `scripts/cyd-push.py`), app nhận sự kiện qua callback. Không LVGL |
+| `launcher/` | App factory: chỉ còn UI (danh sách, xác nhận, thanh tiến trình). File trùng SHA256 với fw trong `ota_0` (✓) thì chạy luôn |
 | `tools/comm/` | UART / CAN (TWAI) / I2C scan → `comm.bin` |
 | `partitions.csv` | Bảng phân vùng chung (mọi app dùng chung) |
 | `sd-example/` | Mẫu nội dung thẻ SD |
+
+## Phân lớp component
+Phụ thuộc một chiều (trên dùng dưới, không ngược lại):
+```
+launcher ──┬─► cyd_link ─► cyd_fwstore ─┐
+           └─► cyd_ui (+LVGL) ──────────┼─► cyd_sys ─► cyd_bsp ─► driver ESP-IDF
+tools/comm ──► cyd_ui (+LVGL) ──────────┘   (cyd_ui gọi cả cyd_bsp trực tiếp)
+```
+- **bsp** chỉ biết chân và chip; **sys** biết SD/NVS/boot; **ui** là chỗ duy nhất có LVGL.
+- **fwstore**/**link** không đụng LVGL: launcher truyền callback (`status`, `changed`, `run`) để tự vẽ.
+  Vì vậy có thể dùng kho firmware / giao thức USB ở app không màn hình, hoặc viết UI khác.
+- `cyd_link` chiếm UART0. Tool nào cần UART0 cho việc khác (comm: cầu nối PC/slcan) thì không bật link;
+  tool khác có thể bật để `CYDBOOT` (về launcher) và `CYDLS`/`CYDPUT` chạy cả khi đang ở tool
+  (`CYDRUN` trả `ERR not launcher` nếu app không cấp callback `run`).
+
+## Viết tool mới
+1. Copy `tools/comm` → `tools/<tên>`, đổi `project(<tên>)` trong `CMakeLists.txt`, xoá `build/`, `sdkconfig`.
+2. `main/CMakeLists.txt`: `REQUIRES cyd_ui` (+ `cyd_fwstore cyd_link` nếu cần, + driver ESP-IDF dùng tới, vd `nvs_flash`).
+3. `app_main`:
+   ```c
+   #include "cyd.h"
+   void app_main(void) {
+       ESP_ERROR_CHECK(cyd_init("<tên>"));     // NVS, thoát crash/BOOT, SD, config, log, màn, touch, LVGL
+       cyd_lock(-1);
+       cyd_launcher_button(lv_scr_act());       // nút "← Launcher"
+       /* ... dựng UI ... */
+       cyd_unlock();
+       /* tuỳ chọn, nếu không dùng UART0: cyd_link_start(&(cyd_link_cfg_t){0}); -> có CYDBOOT */
+   }
+   ```
+4. Mọi lệnh `lv_*` ngoài callback LVGL phải nằm giữa `cyd_lock()`/`cyd_unlock()`. Config: `cyd_cfg_int("key", def)`
+   đọc `{"<tên>": {"key": ...}}` rồi tới gốc. Log: `cyd_log_printf()`.
+5. App ≤ 2.9 MB (ota_0), giữ chung `partitions.csv`.
 
 ## Phân vùng
 | Tên | Offset | Size |
@@ -83,9 +120,41 @@ Trạng thái nút được nhớ qua reset (mở cổng serial trên PC thườ
 ## Đẩy firmware vào thẻ SD qua cáp USB (không rút thẻ)
 Launcher nhận file qua USB-serial (UART0), ghi vào `/sd/fw/`, kiểm tra CRC32. Cần `pip install pyserial esptool`.
 ```
-scripts/cyd-push.py tools/comm/build/comm.bin        # chép vào /sd/fw/comm.bin (~7 s ở 921600)
+scripts/cyd-push.py tools/comm/build/comm.bin        # chép vào /sd/fw/comm.bin (~3.5 s ở 2 Mbaud mặc định)
 scripts/cyd-push.py --run tools/comm/build/comm.bin  # chép rồi nạp + chạy (fw trùng SHA thì chạy luôn)
 scripts/cyd-push.py --ls                             # liệt kê, * = đang nằm trong flash
 ```
 Script dùng esptool xoá `otadata` để đưa board về launcher (`--no-reset` nếu đang ở launcher sẵn).
-Giao thức (dòng lệnh, xem `launcher/main/main.c`): `CYDPING`, `CYDBAUD`, `CYDLS`, `CYDPUT <tên> <size> <crc32>`, `CYDRUN <tên>`.
+`-b 921600` nếu bộ chuyển USB-serial không chạy được 2 Mbaud.
+Giao thức (dòng lệnh, xem `components/cyd_link/include/cyd_link.h`): `CYDPING`, `CYDBAUD`, `CYDLS`,
+`CYDPUT <tên> <size> <crc32>`, `CYDRUN <tên>`, `CYDBOOT` (về launcher). Board in `CYDT ...` (đo thời gian) lên UART0.
+
+## Tối ưu launcher (đo trên board thật, ESP32-2432S028R, SD 20 MHz)
+| Chỉ số | Trước | Sau |
+|---|---|---|
+| `launcher.bin` | 463 904 B | 357 552 B (−23 %) |
+| bootloader | 25 648 B | 23 568 B |
+| Flash .text + .rodata | 327 183 + 75 232 B | 226 411 + 66 712 B |
+| Heap trống lúc UI sẵn sàng (khối lớn nhất) | 173 532 B (110 592) | 170 440 B (110 592) |
+| Thời gian tới `CYDL READY` (esp_timer, từ lúc app chạy) | 657 ms | 219 ms |
+| Reset (RTS) → `CYDL READY` đo phía PC | 1.086 s | 0.407 s |
+| Nạp `comm.bin` (492 KB) SD → ota_0 | 5 162 ms | 3 601 ms (xoá 1 469 ms, chờ SD 29 ms) |
+| `cyd-push.py` | 6.87 s, 70 KB/s @921600 | 6.2 s, 77 KB/s @921600; **3.5 s, 136 KB/s @2 Mbaud** |
+
+Đã làm:
+- `launcher/sdkconfig.defaults`: tắt widget/tính năng LVGL không dùng, tắt assert LVGL, bỏ font 12,
+  `NEWLIB_NANO_FORMAT` (code tránh `%lld`/`%f`), log mặc định + bootloader = WARN (bớt in log 115200 lúc boot).
+  Giữ `ESP_ERR_TO_NAME_LOOKUP` (lỗi đọc được trên màn, vài KB).
+- Màn reset (SWRESET 120 ms) chạy song song với mount SD; SLPOUT chỉ chờ 10 ms (datasheet: 5 ms).
+- SHA256 ota_0 (~150 ms, đọc flash) tính ở task nền sau khi UI hiện, cập nhật dấu ✓; sau khi nạp lấy luôn SHA
+  của file (esp_ota_end đã kiểm). `CYDLS`/`CYDRUN` chờ SHA xong nên kết quả không đổi.
+- Nạp flash: task đọc SD (`read()` thẳng vào khối 16 KB, bỏ buffer 128 B của `FILE`) song song với ghi flash.
+- CRC32: dùng `esp_rom_crc32_le` sau khi tự kiểm khớp `zlib.crc32(b"123456789") = 0xCBF43926` (cả nối tiếp),
+  không khớp thì dùng bảng. `CYDPUT` trả `A` ngay khi đủ khối rồi mới ghi thẻ (PC gửi khối sau trong lúc ghi).
+- UART0 ISR trong IRAM (`CONFIG_UART_ISR_IN_IRAM`): trước đó đọc flash (tính SHA) lúc đang nhận ở 921600 làm tràn FIFO, mất khối.
+
+Không làm (và lý do):
+- `BOOTLOADER_SKIP_VALIDATE_ON_POWER_ON`: ota_0 hỏng sẽ không còn rơi về factory mà crash lặp (tool chưa chạy
+  tới chỗ đếm crash/giữ BOOT) — đổi ~vài chục ms lấy mất đường cứu hộ, không đáng.
+- SD 40 MHz: sau khi đọc song song, chờ SD chỉ còn 29 ms/3.6 s, nhận file thì bị giới hạn bởi UART → không có lợi đo được.
+- Đổi kích thước buffer vẽ LVGL / `LV_MEM`: RAM của launcher còn dư (>160 KB heap), không phải điểm nghẽn.
