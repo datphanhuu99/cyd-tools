@@ -43,23 +43,25 @@ object SceneBuilder {
                 if (s.size >= 2) pieces += w.cls to s
             }
         }
-        // ngân sách điểm: bỏ cls 6 rồi 5 nếu vượt
-        var kept: List<Pair<Int, List<Xy>>> = pieces.sortedBy { it.first }
-        for (drop in intArrayOf(6, 5)) {
-            if (kept.sumOf { it.second.size } <= WAY_BUDGET) break
-            kept = kept.filter { it.first != drop }
-        }
+        // Ngân sách điểm: đường lớn (cls ≤ 3) luôn ưu tiên, còn lại ưu tiên đoạn GẦN vị trí nhất
+        // (hẻm sát bên quan trọng hơn đường nhỏ ở rìa vùng), cùng khoảng cách thì lớp lớn trước.
+        val kept =
+            pieces.sortedWith(
+                compareBy<Pair<Int, List<Xy>>>({ if (it.first <= 3) 0 else 1 }, { minDist(it.second) }, { it.first }),
+            )
         val out = mutableListOf<LocalWay>()
         var total = 0
         for ((cls, pts) in kept) {
+            if (total + pts.size > WAY_BUDGET) continue // bỏ cả đoạn, thử đoạn nhỏ hơn phía sau
             for (chunk in chunk(pts, Protocol.MAX_WAY_POINTS)) {
-                if (total + chunk.size > WAY_BUDGET) break
                 total += chunk.size
                 out += LocalWay(cls, chunk.map { it.toPt() })
             }
         }
         return Scene(anchorId, anchor, radius, out)
     }
+
+    private fun minDist(pts: List<Xy>): Double = pts.minOf { Math.hypot(it.x, it.y) }
 
     /** Chia ≤ max điểm/khúc, các khúc liền nhau dùng chung điểm nối. */
     fun <T> chunk(

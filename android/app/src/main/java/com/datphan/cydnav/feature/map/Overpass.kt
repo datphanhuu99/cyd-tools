@@ -10,18 +10,39 @@ data class OsmWay(
 )
 
 object HighwayClass {
-    /** Ánh xạ tag highway → cls theo docs/nav-protocol.md; null = bỏ qua. */
-    fun of(tag: String): Int? =
-        when (tag.removeSuffix("_link")) {
-            "motorway", "trunk" -> 0
-            "primary" -> 1
-            "secondary" -> 2
-            "tertiary" -> 3
-            "residential", "unclassified", "living_street", "road" -> 4
-            "service", "track" -> 5
-            "footway", "path", "cycleway", "steps", "pedestrian" -> 6
-            else -> null
-        }
+    /** Tên hẻm/ngõ ở VN: "Hẻm 51", "Ngõ 12", "Ngách 3", "Kiệt 7" (kể cả không dấu). */
+    private val ALLEY = Regex("^(hẻm|hem|ngõ|ngo|ngách|ngach|kiệt|kiet)\\b", RegexOption.IGNORE_CASE)
+
+    /** service phụ không phải lối đi (bãi xe, lối vào nhà) giữ lớp thấp. */
+    private val MINOR_SERVICE = setOf("parking_aisle", "driveway", "drive-through")
+
+    /**
+     * Ánh xạ tag highway → cls theo docs/nav-protocol.md; null = bỏ qua.
+     * Ở VN hẻm/ngõ thường được gắn `service` hoặc `footway`: nếu có tên hẻm/ngõ,
+     * hoặc là `service` thường (không phải bãi xe/lối vào nhà) thì nâng lên cls 4
+     * để không bị bỏ khi vượt ngân sách điểm.
+     */
+    fun of(
+        tag: String,
+        name: String = "",
+        service: String = "",
+    ): Int? {
+        val base =
+            when (tag.removeSuffix("_link")) {
+                "motorway", "trunk" -> 0
+                "primary" -> 1
+                "secondary" -> 2
+                "tertiary" -> 3
+                "residential", "unclassified", "living_street", "road" -> 4
+                "service", "track" -> 5
+                "footway", "path", "cycleway", "steps", "pedestrian" -> 6
+                else -> return null
+            }
+        if (base >= 5 && ALLEY.containsMatchIn(name.trim())) return 4
+        if (tag == "service" && service.isEmpty() && name.isNotBlank()) return 4
+        if (tag == "service" && service in MINOR_SERVICE) return 5
+        return base
+    }
 }
 
 class Overpass(
@@ -45,7 +66,13 @@ class Overpass(
             for (i in 0 until els.length()) {
                 val e = els.getJSONObject(i)
                 if (e.optString("type") != "way") continue
-                val cls = HighwayClass.of(e.optJSONObject("tags")?.optString("highway") ?: "") ?: continue
+                val tags = e.optJSONObject("tags")
+                val cls =
+                    HighwayClass.of(
+                        tags?.optString("highway") ?: "",
+                        tags?.optString("name") ?: "",
+                        tags?.optString("service") ?: "",
+                    ) ?: continue
                 val g = e.optJSONArray("geometry") ?: continue
                 val pts =
                     (0 until g.length()).mapNotNull {
