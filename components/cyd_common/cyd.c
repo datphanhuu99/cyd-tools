@@ -314,6 +314,8 @@ esp_err_t cyd_init(const char *tool_name)
     esp_timer_create(&ta, &tick);
     esp_timer_start_periodic(tick, 5000);
     xTaskCreatePinnedToCore(lvgl_task, "lvgl", 6144, NULL, 5, NULL, 1);
+    /* Chưa hiệu chỉnh, hoặc giữ tay trên màn lúc khởi động -> màn hiệu chỉnh */
+    if (!cyd_touch_calibrated() || cyd_touch_held(300)) cyd_touch_calibrate();
     ESP_LOGI(TAG, "init xong (SD=%d, log=%s)", s_sd, s_log_path);
     return ESP_OK;
 }

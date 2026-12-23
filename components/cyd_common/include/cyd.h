@@ -78,6 +78,10 @@ void cyd_display_init(lv_disp_drv_t *drv, int madctl, bool invert);
 void cyd_display_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *px);
 void cyd_touch_init(void);
 void cyd_touch_read(lv_indev_drv_t *drv, lv_indev_data_t *data);
+/* Màn hiệu chỉnh 3 điểm (chặn tới khi xong), lưu NVS dùng chung mọi tool */
+bool cyd_touch_calibrate(void);
+bool cyd_touch_calibrated(void);
+bool cyd_touch_held(int ms); /* đang chạm liên tục ms mili-giây */
 
 #ifdef __cplusplus
 }

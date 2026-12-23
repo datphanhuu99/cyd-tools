@@ -143,6 +143,13 @@ static void file_cb(lv_event_t *e)
 
 static void run_cb(lv_event_t *e) { boot_ota0(); }
 
+static void cal_task(void *arg)
+{
+    cyd_touch_calibrate();
+    vTaskDelete(NULL);
+}
+static void cal_cb(lv_event_t *e) { xTaskCreate(cal_task, "cal", 4096, NULL, 4, NULL); }
+
 static void build_ui(void)
 {
     lv_obj_t *scr = lv_scr_act();
@@ -155,7 +162,7 @@ static void build_ui(void)
     esp_app_desc_t desc;
     if (esp_ota_get_partition_description(ota0(), &desc) == ESP_OK) {
         lv_obj_t *b = lv_btn_create(scr);
-        lv_obj_set_size(b, 150, 28);
+        lv_obj_set_size(b, 150, 32);
         lv_obj_align(b, LV_ALIGN_TOP_RIGHT, -2, 2);
         lv_obj_t *l = lv_label_create(b);
         lv_label_set_text_fmt(l, LV_SYMBOL_PLAY " %.12s %.8s", desc.project_name, desc.version);
@@ -163,9 +170,18 @@ static void build_ui(void)
         lv_obj_add_event_cb(b, run_cb, LV_EVENT_CLICKED, NULL);
     }
 
+    /* Nút hiệu chỉnh cảm ứng */
+    lv_obj_t *cb = lv_btn_create(scr);
+    lv_obj_set_size(cb, 40, 32);
+    lv_obj_align(cb, LV_ALIGN_TOP_RIGHT, -156, 2);
+    lv_obj_t *cl = lv_label_create(cb);
+    lv_label_set_text(cl, LV_SYMBOL_SETTINGS);
+    lv_obj_center(cl);
+    lv_obj_add_event_cb(cb, cal_cb, LV_EVENT_CLICKED, NULL);
+
     s_list = lv_list_create(scr);
-    lv_obj_set_size(s_list, CYD_HRES - 8, CYD_VRES - 62);
-    lv_obj_align(s_list, LV_ALIGN_TOP_MID, 0, 34);
+    lv_obj_set_size(s_list, CYD_HRES - 8, CYD_VRES - 64);
+    lv_obj_align(s_list, LV_ALIGN_TOP_MID, 0, 38);
 
     s_status = lv_label_create(scr);
     lv_obj_set_width(s_status, CYD_HRES - 8);

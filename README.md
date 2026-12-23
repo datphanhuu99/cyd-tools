@@ -47,6 +47,8 @@ Hoặc trong repo: `idf -C launcher -B launcher/build -p /dev/ttyUSB0 flash`.
 `config.json`: khoá ở gốc áp cho mọi app, khoá trong object `"<tool>"` ghi đè cho tool đó.
 `lcd_madctl` (mặc định `0x68` landscape, đã kiểm trên ESP32-2432S028R), `lcd_invert`, `touch_*` để hiệu chỉnh cảm ứng.
 
+**Hiệu chỉnh cảm ứng**: lần đầu khởi động (hoặc giữ tay trên màn lúc khởi động, hoặc nút ⚙ trong launcher) hiện màn hiệu chỉnh 3 điểm. Hệ số lưu NVS (`cyd_touch/cal`), dùng chung mọi tool và được ưu tiên hơn `touch_*` trong config.json.
+
 ## Tool comm — sơ đồ chân
 Chỉ một chế độ chạy tại một thời điểm; **đổi tab = nhả chân** của chế độ cũ.
 
