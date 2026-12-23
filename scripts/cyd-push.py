@@ -80,7 +80,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("file", nargs="?")
     ap.add_argument("-p", "--port", default="/dev/ttyUSB0")
-    ap.add_argument("-b", "--baud", type=int, default=921600)
+    ap.add_argument("-b", "--baud", type=int, default=2000000,
+                    help="baud khi truyền (CH340 trên CYD chạy ổn 2000000; lỗi thì thử 921600)")
     ap.add_argument("-n", "--name", help="tên trên thẻ (mặc định = tên file)")
     ap.add_argument("--run", action="store_true", help="nạp vào flash và chạy sau khi chép")
     ap.add_argument("--ls", action="store_true", help="liệt kê /sd/fw")
@@ -102,7 +103,7 @@ def main():
         time.sleep(0.05)
         s.baudrate = a.baud
         if not ping(s, 3):
-            sys.exit("Mất kết nối sau khi đổi baud")
+            sys.exit("Mất kết nối sau khi đổi baud (thử -b 921600)")
 
     if a.ls:
         s.write(b"CYDLS\n")

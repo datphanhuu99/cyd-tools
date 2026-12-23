@@ -1,2 +1,45 @@
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../partitions.csv"
 CONFIG_LV_INDEV_DEF_READ_PERIOD=15
+
+# ---- Tối ưu riêng launcher (đo trước/sau: README "Tối ưu launcher") ----
+# cyd_link: ISR UART trong IRAM, không mất byte khi đang đọc flash
+CONFIG_UART_ISR_IN_IRAM=y
+# Log: chỉ WARN trở lên (bootloader + app) -> bớt ~150 ms in log lúc boot ở 115200.
+# Bootloader được nạp từ bản build launcher nên áp cho mọi tool.
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+# printf dùng bản nano trong ROM (không %lld/%f; code đã tránh)
+CONFIG_NEWLIB_NANO_FORMAT=y
+# LVGL: tắt log/assert và widget/tính năng launcher không dùng
+# (dùng: label, btn, list (img+flex), bar, msgbox (btnmatrix), font 14, symbol)
+CONFIG_LV_USE_ASSERT_NULL=n
+CONFIG_LV_USE_ASSERT_MALLOC=n
+CONFIG_LV_FONT_MONTSERRAT_12=n
+CONFIG_LV_USE_ARC=n
+CONFIG_LV_USE_CANVAS=n
+CONFIG_LV_USE_CHECKBOX=n
+CONFIG_LV_USE_DROPDOWN=n
+CONFIG_LV_USE_LINE=n
+CONFIG_LV_USE_ROLLER=n
+CONFIG_LV_USE_SLIDER=n
+CONFIG_LV_USE_SWITCH=n
+CONFIG_LV_USE_TEXTAREA=n
+CONFIG_LV_USE_TABLE=n
+CONFIG_LV_USE_ANIMIMG=n
+CONFIG_LV_USE_CALENDAR=n
+CONFIG_LV_USE_CHART=n
+CONFIG_LV_USE_COLORWHEEL=n
+CONFIG_LV_USE_IMGBTN=n
+CONFIG_LV_USE_KEYBOARD=n
+CONFIG_LV_USE_LED=n
+CONFIG_LV_USE_MENU=n
+CONFIG_LV_USE_METER=n
+CONFIG_LV_USE_SPAN=n
+CONFIG_LV_USE_SPINBOX=n
+CONFIG_LV_USE_SPINNER=n
+CONFIG_LV_USE_TABVIEW=n
+CONFIG_LV_USE_TILEVIEW=n
+CONFIG_LV_USE_WIN=n
+CONFIG_LV_USE_GRID=n
+CONFIG_LV_USE_SNAPSHOT=n
+CONFIG_LV_USE_THEME_BASIC=n
