@@ -1,0 +1,8 @@
+menu "CYD Nav"
+config NAV_DEMO
+    bool "Demo mode: feed a synthetic scene internally (no phone needed)"
+    default n
+    help
+        Same scene as scripts/nav-sim.py, injected into the BLE packet queue.
+        Can also be enabled at runtime with /sd/config.json {"nav": {"nav_demo": 1}}.
+endmenu
