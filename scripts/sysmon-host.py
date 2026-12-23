@@ -131,7 +131,7 @@ class Stats:
         return None
 
     def sample(self):
-        d = {"host": socket.gethostname()}
+        d: dict[str, object] = {"host": socket.gethostname()}
         cpu, cores = self.cpu()
         if cpu is not None:
             d["cpu"], d["cores"] = cpu, cores
