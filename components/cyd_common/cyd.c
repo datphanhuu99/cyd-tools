@@ -296,7 +296,7 @@ esp_err_t cyd_init(const char *tool_name)
     disp.ver_res = CYD_VRES;
     disp.flush_cb = cyd_display_flush;
     disp.draw_buf = &draw;
-    cyd_display_init(&disp, cyd_cfg_int("lcd_madctl", 0x28), cyd_cfg_int("lcd_invert", 0));
+    cyd_display_init(&disp, cyd_cfg_int("lcd_madctl", 0x68), cyd_cfg_int("lcd_invert", 0));
     lv_disp_t *d = lv_disp_drv_register(&disp);
     lv_theme_t *th = lv_theme_default_init(d, lv_palette_main(LV_PALETTE_BLUE), lv_palette_main(LV_PALETTE_TEAL),
                                            true, LV_FONT_DEFAULT);

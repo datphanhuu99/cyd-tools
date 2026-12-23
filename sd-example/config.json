@@ -1,9 +1,9 @@
 {
-  "lcd_madctl": "0x28",
+  "lcd_madctl": "0x68",
   "lcd_invert": 0,
-  "touch_x_min": 200, "touch_x_max": 3700,
-  "touch_y_min": 240, "touch_y_max": 3800,
-  "touch_swap_xy": 0,
-  "touch_z_min": 300,
+  "touch_x_min": 300, "touch_x_max": 3750,
+  "touch_y_min": 350, "touch_y_max": 3150,
+  "touch_swap_xy": 1,
+  "touch_z_min": 50,
   "comm": { "uart_baud": 115200 }
 }

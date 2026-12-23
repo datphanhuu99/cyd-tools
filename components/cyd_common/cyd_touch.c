@@ -3,6 +3,7 @@
 #include "cyd.h"
 #include "driver/gpio.h"
 #include "esp_rom_sys.h"
+#include "esp_log.h"
 
 static int s_xmin, s_xmax, s_ymin, s_ymax, s_zmin;
 static bool s_swap;
@@ -16,6 +17,8 @@ static uint16_t xpt_xfer(uint8_t cmd)
         gpio_set_level(CYD_TP_CLK, 0);
         esp_rom_delay_us(1);
     }
+    /* MOSI phải về 0 khi đọc: bit 1 trên DIN bị XPT2046 hiểu là START của lệnh mới */
+    gpio_set_level(CYD_TP_MOSI, 0);
     uint16_t v = 0;
     for (int i = 0; i < 16; i++) {
         gpio_set_level(CYD_TP_CLK, 1);
@@ -36,13 +39,14 @@ void cyd_touch_init(void)
     gpio_config(&in);
     gpio_set_level(CYD_TP_CS, 1);
     gpio_set_level(CYD_TP_CLK, 0);
-    /* Hiệu chỉnh mặc định (landscape, MADCTL 0x28); ghi đè bằng config.json */
-    s_xmin = cyd_cfg_int("touch_x_min", 200);
-    s_xmax = cyd_cfg_int("touch_x_max", 3700);
-    s_ymin = cyd_cfg_int("touch_y_min", 240);
-    s_ymax = cyd_cfg_int("touch_y_max", 3800);
-    s_swap = cyd_cfg_int("touch_swap_xy", 0) != 0;
-    s_zmin = cyd_cfg_int("touch_z_min", 300);
+    /* Hiệu chỉnh mặc định (landscape, MADCTL 0x68, đo trên board thật); ghi đè bằng config.json */
+    s_xmin = cyd_cfg_int("touch_x_min", 300);
+    s_xmax = cyd_cfg_int("touch_x_max", 3750);
+    s_ymin = cyd_cfg_int("touch_y_min", 350);
+    s_ymax = cyd_cfg_int("touch_y_max", 3150);
+    s_swap = cyd_cfg_int("touch_swap_xy", 1) != 0;
+    s_zmin = cyd_cfg_int("touch_z_min", 50);
+
 }
 
 static int map_clamp(int v, int a, int b, int out)
@@ -55,9 +59,12 @@ void cyd_touch_read(lv_indev_drv_t *drv, lv_indev_data_t *data)
 {
     (void)drv;
     static int lx, ly;
+    /* PENIRQ xuống thấp khi có chạm (chỉ đúng khi chip ở power-down, tức trước khi chọn CS) */
+    bool irq_low = gpio_get_level(CYD_TP_IRQ) == 0;
     gpio_set_level(CYD_TP_CS, 0);
     int z1 = xpt_xfer(0xB1), z2 = xpt_xfer(0xC1);
-    int z = z1 + 4095 - z2;
+    (void)z2;
+    int z = irq_low ? z1 : 0; /* Z2 đọc không ổn định trên CYD nên không dùng công thức z1+4095-z2 */
     int x = 0, y = 0;
     if (z > s_zmin) {
         for (int i = 0; i < 4; i++) { /* lấy trung bình 4 mẫu */
@@ -69,7 +76,7 @@ void cyd_touch_read(lv_indev_drv_t *drv, lv_indev_data_t *data)
     }
     xpt_xfer(0x90); /* về power-down, bật lại IRQ */
     gpio_set_level(CYD_TP_CS, 1);
-    if (z > s_zmin) {
+    if (z > s_zmin && x > 0 && y > 0) {
         if (s_swap) { int t = x; x = y; y = t; }
         lx = map_clamp(x, s_xmin, s_xmax, CYD_HRES);
         ly = map_clamp(y, s_ymin, s_ymax, CYD_VRES);

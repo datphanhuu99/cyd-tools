@@ -45,7 +45,7 @@ Hoặc trong repo: `idf -C launcher -B launcher/build -p /dev/ttyUSB0 flash`.
 /sd/<tool>/log/NNNN.txt   # tool tự ghi, file mới mỗi lần chạy
 ```
 `config.json`: khoá ở gốc áp cho mọi app, khoá trong object `"<tool>"` ghi đè cho tool đó.
-`lcd_madctl` (mặc định `0x28` landscape), `lcd_invert`, `touch_*` để hiệu chỉnh cảm ứng.
+`lcd_madctl` (mặc định `0x68` landscape, đã kiểm trên ESP32-2432S028R), `lcd_invert`, `touch_*` để hiệu chỉnh cảm ứng.
 
 ## Tool comm — sơ đồ chân
 Chỉ một chế độ chạy tại một thời điểm; **đổi tab = nhả chân** của chế độ cũ.
