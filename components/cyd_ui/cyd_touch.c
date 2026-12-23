@@ -1,82 +1,20 @@
-/* XPT2046 bit-bang: CYD nối touch vào chân riêng (25/32/39/33), không chung bus
- * với màn; VSPI dành cho thẻ SD nên đọc touch bằng GPIO (đủ nhanh cho UI).
- *
- * Độ chính xác:
- *  - mỗi lần đọc lấy 7 mẫu X/Y, dùng trung vị, bỏ lần đọc nếu các mẫu giữa lệch nhiều (nhiễu lúc chạm/nhả)
+/* cyd_ui: toạ độ thô (cyd_bsp) -> toạ độ màn hình cho LVGL.
  *  - chống rung: cần 2 lần đọc hợp lệ liên tiếp mới tính là nhấn, 2 lần nhả liên tiếp mới tính là nhả
- *  - hiệu chỉnh 3 điểm (affine, xử lý cả xoay/lệch/co giãn), lưu NVS, dùng chung cho mọi tool */
+ *  - hiệu chỉnh 3 điểm (affine, xử lý cả xoay/lệch/co giãn), lưu NVS, dùng chung cho mọi tool;
+ *    chưa hiệu chỉnh thì dùng min/max từ config.json (touch_*) */
+#include <string.h>
 #include "cyd.h"
-#include "driver/gpio.h"
-#include "esp_rom_sys.h"
 #include "esp_log.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include <stdlib.h>
-#include <string.h>
-
-#define NSAMP 7
-#define MAX_SPREAD 80 /* chênh lệch tối đa giữa các mẫu giữa (đơn vị raw) */
 
 static const char *TAG = "touch";
-static int s_xmin, s_xmax, s_ymin, s_ymax, s_zmin;
+static int s_xmin, s_xmax, s_ymin, s_ymax;
 static bool s_swap;
 static bool s_cal_ok;
 static float s_cal[6]; /* sx = c0*rx + c1*ry + c2 ; sy = c3*rx + c4*ry + c5 */
 static volatile bool s_calibrating;
-
-static uint16_t xpt_xfer(uint8_t cmd)
-{
-    for (int i = 7; i >= 0; i--) {
-        gpio_set_level(CYD_TP_MOSI, (cmd >> i) & 1);
-        gpio_set_level(CYD_TP_CLK, 1);
-        esp_rom_delay_us(1);
-        gpio_set_level(CYD_TP_CLK, 0);
-        esp_rom_delay_us(1);
-    }
-    /* MOSI phải về 0 khi đọc: bit 1 trên DIN bị XPT2046 hiểu là START của lệnh mới */
-    gpio_set_level(CYD_TP_MOSI, 0);
-    uint16_t v = 0;
-    for (int i = 0; i < 16; i++) {
-        gpio_set_level(CYD_TP_CLK, 1);
-        esp_rom_delay_us(1);
-        v = (v << 1) | gpio_get_level(CYD_TP_MISO);
-        gpio_set_level(CYD_TP_CLK, 0);
-        esp_rom_delay_us(1);
-    }
-    return (v >> 3) & 0xFFF; /* bit 15 = busy, 14..3 = dữ liệu 12 bit */
-}
-
-static int cmp_int(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
-
-/* Đọc toạ độ thô (rx = kênh X, ry = kênh Y của chip). Trả true nếu đang chạm và mẫu ổn định. */
-static bool raw_read(int *rx, int *ry, bool *irq_low_out)
-{
-    /* PENIRQ xuống thấp khi có chạm (chỉ đúng khi chip ở power-down, tức trước khi chọn CS) */
-    bool irq_low = gpio_get_level(CYD_TP_IRQ) == 0;
-    if (irq_low_out) *irq_low_out = irq_low;
-    if (!irq_low) return false;
-    int xs[NSAMP], ys[NSAMP];
-    gpio_set_level(CYD_TP_CS, 0);
-    int z1 = xpt_xfer(0xB1); /* Z2 đọc không ổn định trên CYD nên chỉ dùng Z1 + PENIRQ */
-    xpt_xfer(0xD1);          /* mẫu đầu sau khi bật driver hay lệch -> bỏ */
-    for (int i = 0; i < NSAMP; i++) {
-        xs[i] = xpt_xfer(0xD1);
-        ys[i] = xpt_xfer(0x91);
-    }
-    xpt_xfer(0x90); /* về power-down, bật lại IRQ */
-    gpio_set_level(CYD_TP_CS, 1);
-    if (z1 <= s_zmin) return false;
-    /* chạm lỏng / vừa nhả: PENIRQ đã lên lại -> mẫu cuối không tin được */
-    if (gpio_get_level(CYD_TP_IRQ) != 0) return false;
-    qsort(xs, NSAMP, sizeof(int), cmp_int);
-    qsort(ys, NSAMP, sizeof(int), cmp_int);
-    if (xs[NSAMP / 2] == 0 || ys[NSAMP / 2] == 0) return false;
-    if (xs[NSAMP - 2] - xs[1] > MAX_SPREAD || ys[NSAMP - 2] - ys[1] > MAX_SPREAD) return false;
-    *rx = xs[NSAMP / 2];
-    *ry = ys[NSAMP / 2];
-    return true;
-}
 
 static int map_clamp(int v, int a, int b, int out)
 {
@@ -113,13 +51,7 @@ static void cal_load(void)
 
 void cyd_touch_init(void)
 {
-    gpio_config_t out = {.pin_bit_mask = (1ULL << CYD_TP_CLK) | (1ULL << CYD_TP_MOSI) | (1ULL << CYD_TP_CS),
-                         .mode = GPIO_MODE_OUTPUT};
-    gpio_config(&out);
-    gpio_config_t in = {.pin_bit_mask = (1ULL << CYD_TP_MISO) | (1ULL << CYD_TP_IRQ), .mode = GPIO_MODE_INPUT};
-    gpio_config(&in);
-    gpio_set_level(CYD_TP_CS, 1);
-    gpio_set_level(CYD_TP_CLK, 0);
+    cyd_tp_init(cyd_cfg_int("touch_z_min", 50));
     /* Hiệu chỉnh mặc định (landscape, MADCTL 0x68, đo trên board thật); ghi đè bằng config.json.
      * Nếu đã chạy màn hiệu chỉnh thì dùng hệ số trong NVS. */
     s_xmin = cyd_cfg_int("touch_x_min", 300);
@@ -127,20 +59,11 @@ void cyd_touch_init(void)
     s_ymin = cyd_cfg_int("touch_y_min", 350);
     s_ymax = cyd_cfg_int("touch_y_max", 3150);
     s_swap = cyd_cfg_int("touch_swap_xy", 1) != 0;
-    s_zmin = cyd_cfg_int("touch_z_min", 50);
     cal_load();
 }
 
 bool cyd_touch_calibrated(void) { return s_cal_ok; }
-
-bool cyd_touch_held(int ms)
-{
-    for (int i = 0; i < ms / 10; i++) {
-        if (gpio_get_level(CYD_TP_IRQ) != 0) return false;
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
-    return true;
-}
+bool cyd_touch_held(int ms) { return cyd_tp_held(ms); }
 
 void cyd_touch_read(lv_indev_drv_t *drv, lv_indev_data_t *data)
 {
@@ -153,7 +76,7 @@ void cyd_touch_read(lv_indev_drv_t *drv, lv_indev_data_t *data)
         data->state = LV_INDEV_STATE_RELEASED;
         return;
     }
-    if (raw_read(&rx, &ry, &irq_low)) {
+    if (cyd_tp_read_raw(&rx, &ry, &irq_low)) {
         n_rel = 0;
         int sx, sy;
         raw_to_screen(rx, ry, &sx, &sy);
@@ -175,15 +98,6 @@ void cyd_touch_read(lv_indev_drv_t *drv, lv_indev_data_t *data)
 }
 
 /* ---- Màn hiệu chỉnh 3 điểm ---- */
-static void wait_release(void)
-{
-    int up = 0;
-    while (up < 10) {
-        up = gpio_get_level(CYD_TP_IRQ) ? up + 1 : 0;
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
-}
-
 /* Chờ chạm, lấy trung bình 20 mẫu ổn định, rồi chờ nhả */
 static void sample_point(int *rx, int *ry)
 {
@@ -192,7 +106,7 @@ static void sample_point(int *rx, int *ry)
     while (n < 20) {
         int x, y;
         bool low;
-        if (raw_read(&x, &y, &low)) {
+        if (cyd_tp_read_raw(&x, &y, &low)) {
             sx += x;
             sy += y;
             n++;
@@ -204,7 +118,7 @@ static void sample_point(int *rx, int *ry)
     }
     *rx = sx / n;
     *ry = sy / n;
-    wait_release();
+    cyd_tp_wait_release();
 }
 
 static float det3(float a, float b, float c, float d, float e, float f, float g, float h, float i)
@@ -248,7 +162,7 @@ bool cyd_touch_calibrate(void)
     static const int py[3] = {30, CYD_VRES / 2, CYD_VRES - 30};
     int rx[3], ry[3];
     s_calibrating = true;
-    wait_release();
+    cyd_tp_wait_release();
 
     cyd_lock(-1);
     lv_obj_t *prev = lv_scr_act();
@@ -284,7 +198,9 @@ bool cyd_touch_calibrate(void)
             nvs_commit(h);
             nvs_close(h);
         }
-        cyd_log_printf("touch cal %.4f %.4f %.1f %.4f %.4f %.1f", k[0], k[1], k[2], k[3], k[4], k[5]);
+        /* số nguyên x10000: launcher dùng newlib nano (không in được %f) */
+        cyd_log_printf("touch cal x1e4: %d %d %d %d %d %d", (int)(k[0] * 1e4f), (int)(k[1] * 1e4f),
+                       (int)(k[2] * 1e4f), (int)(k[3] * 1e4f), (int)(k[4] * 1e4f), (int)(k[5] * 1e4f));
     }
 
     cyd_lock(-1);

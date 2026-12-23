@@ -1,11 +1,13 @@
-/* Driver ILI9341 tối giản qua spi_master (HSPI = SPI2_HOST). */
-#include "cyd.h"
+/* cyd_bsp: driver ILI9341 tối giản qua spi_master (HSPI = SPI2_HOST). */
+#include "cyd_bsp.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 static spi_device_handle_t s_lcd;
+static int64_t s_reset_at; /* thời điểm gửi SWRESET (us) */
 
 static void IRAM_ATTR lcd_pre_cb(spi_transaction_t *t)
 {
@@ -22,13 +24,18 @@ static void lcd_cmd(uint8_t cmd, const uint8_t *data, int len)
     }
 }
 
-void cyd_display_init(lv_disp_drv_t *drv, int madctl, bool invert)
+/* Chờ tới khi đã qua ms mili-giây kể từ mốc t0 */
+static void wait_since(int64_t t0, int ms)
 {
-    (void)drv;
-    gpio_set_direction(CYD_LCD_DC, GPIO_MODE_OUTPUT);
-    gpio_set_direction(CYD_LCD_BL, GPIO_MODE_OUTPUT);
-    gpio_set_level(CYD_LCD_BL, 0);
+    int64_t left = t0 + ms * 1000LL - esp_timer_get_time();
+    if (left > 0) vTaskDelay(pdMS_TO_TICKS((left + 999) / 1000));
+}
 
+void cyd_lcd_begin(void)
+{
+    if (s_lcd) return;
+    gpio_set_direction(CYD_LCD_DC, GPIO_MODE_OUTPUT);
+    cyd_lcd_backlight(false);
     spi_bus_config_t bus = {
         .mosi_io_num = CYD_LCD_MOSI,
         .miso_io_num = CYD_LCD_MISO,
@@ -47,32 +54,37 @@ void cyd_display_init(lv_disp_drv_t *drv, int madctl, bool invert)
         .flags = SPI_DEVICE_NO_DUMMY,
     };
     ESP_ERROR_CHECK(spi_bus_add_device(SPI2_HOST, &dev, &s_lcd));
+    lcd_cmd(0x01, NULL, 0); /* SWRESET: cần 120 ms trước SLPOUT */
+    s_reset_at = esp_timer_get_time();
+}
 
-    lcd_cmd(0x01, NULL, 0); /* SWRESET */
-    vTaskDelay(pdMS_TO_TICKS(120));
-    lcd_cmd(0x11, NULL, 0); /* SLPOUT */
-    vTaskDelay(pdMS_TO_TICKS(120));
+void cyd_lcd_init(int madctl, bool invert)
+{
+    cyd_lcd_begin();
+    wait_since(s_reset_at, 120);
+    lcd_cmd(0x11, NULL, 0); /* SLPOUT: datasheet cần 5 ms trước lệnh kế tiếp */
+    int64_t t = esp_timer_get_time();
+    wait_since(t, 10);
     uint8_t colmod = 0x55; /* 16 bit */
     lcd_cmd(0x3A, &colmod, 1);
     uint8_t mad = (uint8_t)madctl;
     lcd_cmd(0x36, &mad, 1);
     lcd_cmd(invert ? 0x21 : 0x20, NULL, 0);
     lcd_cmd(0x29, NULL, 0); /* DISPON */
-    vTaskDelay(pdMS_TO_TICKS(20));
-    gpio_set_level(CYD_LCD_BL, 1);
+    wait_since(t, 20);
+    cyd_lcd_backlight(true);
 }
 
-void cyd_display_flush(lv_disp_drv_t *drv, const lv_area_t *a, lv_color_t *px)
+void cyd_lcd_draw(int x1, int y1, int x2, int y2, const void *px)
 {
-    uint8_t col[4] = {a->x1 >> 8, a->x1 & 0xFF, a->x2 >> 8, a->x2 & 0xFF};
-    uint8_t row[4] = {a->y1 >> 8, a->y1 & 0xFF, a->y2 >> 8, a->y2 & 0xFF};
+    uint8_t col[4] = {x1 >> 8, x1 & 0xFF, x2 >> 8, x2 & 0xFF};
+    uint8_t row[4] = {y1 >> 8, y1 & 0xFF, y2 >> 8, y2 & 0xFF};
     lcd_cmd(0x2A, col, 4);
     lcd_cmd(0x2B, row, 4);
     uint8_t c = 0x2C;
     spi_transaction_t t = {.length = 8, .tx_buffer = &c, .user = (void *)0};
     spi_device_polling_transmit(s_lcd, &t);
-    size_t n = (size_t)(a->x2 - a->x1 + 1) * (a->y2 - a->y1 + 1) * 2;
+    size_t n = (size_t)(x2 - x1 + 1) * (y2 - y1 + 1) * 2;
     spi_transaction_t d = {.length = n * 8, .tx_buffer = px, .user = (void *)1};
     spi_device_transmit(s_lcd, &d); /* DMA, chờ xong (CPU nhả trong lúc chờ) */
-    lv_disp_flush_ready(drv);
 }

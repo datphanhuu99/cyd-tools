@@ -1,11 +1,11 @@
+/* cyd_sys: NVS, SD, config.json, log, điều khiển boot. */
 #include <dirent.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include "esp_heap_caps.h"
 #include <sys/stat.h>
-#include "cyd.h"
+#include "cyd_sys.h"
 #include "driver/gpio.h"
 #include "driver/sdspi_host.h"
 #include "esp_attr.h"
@@ -15,16 +15,19 @@
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
 #include "sdmmc_cmd.h"
 
+#ifndef CYD_SD_KHZ
+#define CYD_SD_KHZ 20000
+#endif
+
 static const char *TAG = "cyd";
-static SemaphoreHandle_t s_lv_mutex;
 static bool s_sd;
 static cJSON *s_cfg;
 static const char *s_tool = "tool";
+static bool s_launcher;
 static FILE *s_log;
 static char s_log_path[64];
 
@@ -33,21 +36,8 @@ static RTC_NOINIT_ATTR uint32_t s_boot_magic, s_boot_count;
 #define BOOT_MAGIC 0xC1D0B007
 #define CRASH_LIMIT 3
 
-void cyd_led(bool r, bool g, bool b)
-{
-    gpio_set_level(CYD_LED_R, !r);
-    gpio_set_level(CYD_LED_G, !g);
-    gpio_set_level(CYD_LED_B, !b);
-}
-
-bool cyd_lock(int timeout_ms)
-{
-    TickType_t t = timeout_ms < 0 ? portMAX_DELAY : pdMS_TO_TICKS(timeout_ms);
-    return xSemaphoreTakeRecursive(s_lv_mutex, t) == pdTRUE;
-}
-
-void cyd_unlock(void) { xSemaphoreGiveRecursive(s_lv_mutex); }
-
+const char *cyd_tool_name(void) { return s_tool; }
+bool cyd_is_launcher(void) { return s_launcher; }
 bool cyd_sd_mounted(void) { return s_sd; }
 cJSON *cyd_config(void) { return s_cfg; }
 
@@ -74,6 +64,24 @@ const char *cyd_cfg_str(const char *key, const char *def)
     return cJSON_IsString(v) ? v->valuestring : def;
 }
 
+const esp_partition_t *cyd_ota0(void)
+{
+    static const esp_partition_t *p;
+    if (!p) p = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
+    return p;
+}
+
+esp_err_t cyd_boot_ota0(void)
+{
+    const esp_partition_t *p = cyd_ota0();
+    esp_err_t err = p ? esp_ota_set_boot_partition(p) : ESP_ERR_NOT_FOUND;
+    if (err != ESP_OK) return err;
+    cyd_log_printf("boot ota_0");
+    cyd_log_flush();
+    vTaskDelay(pdMS_TO_TICKS(100)); /* cho UART/màn kịp xả */
+    esp_restart();
+}
+
 void cyd_return_to_launcher(void)
 {
     const esp_partition_t *f =
@@ -88,27 +96,12 @@ void cyd_return_to_launcher(void)
     esp_restart();
 }
 
-static void launcher_btn_cb(lv_event_t *e) { cyd_return_to_launcher(); }
-
-lv_obj_t *cyd_launcher_button(lv_obj_t *parent)
-{
-    lv_obj_t *b = lv_btn_create(parent);
-    lv_obj_set_size(b, 96, 28);
-    lv_obj_align(b, LV_ALIGN_TOP_LEFT, 2, 2);
-    lv_obj_set_style_bg_color(b, lv_palette_main(LV_PALETTE_GREY), 0);
-    lv_obj_t *l = lv_label_create(b);
-    lv_label_set_text(l, LV_SYMBOL_LEFT " Launcher");
-    lv_obj_center(l);
-    lv_obj_add_event_cb(b, launcher_btn_cb, LV_EVENT_CLICKED, NULL);
-    return b;
-}
-
 /* ---- SD + config + log ---- */
 static void sd_mount(void)
 {
     sdmmc_host_t host = SDSPI_HOST_DEFAULT();
     host.slot = SPI3_HOST;
-    host.max_freq_khz = 20000;
+    host.max_freq_khz = CYD_SD_KHZ;
     spi_bus_config_t bus = {.mosi_io_num = CYD_SD_MOSI,
                             .miso_io_num = CYD_SD_MISO,
                             .sclk_io_num = CYD_SD_SCK,
@@ -174,10 +167,8 @@ void cyd_log_write(const void *data, size_t len)
 void cyd_log_printf(const char *fmt, ...)
 {
     if (!s_log) return;
-    char ts[24];
-    int64_t ms = esp_timer_get_time() / 1000;
-    snprintf(ts, sizeof ts, "[%lld.%03d] ", ms / 1000, (int)(ms % 1000));
-    fputs(ts, s_log);
+    unsigned ms = (unsigned)(esp_timer_get_time() / 1000);
+    fprintf(s_log, "[%u.%03u] ", ms / 1000, ms % 1000);
     va_list ap;
     va_start(ap, fmt);
     vfprintf(s_log, fmt, ap);
@@ -194,27 +185,6 @@ void cyd_log_flush(void)
 }
 
 const char *cyd_log_path(void) { return s_log_path; }
-
-/* ---- LVGL ---- */
-static void tick_cb(void *arg) { lv_tick_inc(5); }
-
-static void lvgl_task(void *arg)
-{
-    int64_t last_flush = 0;
-    for (;;) {
-        cyd_lock(-1);
-        uint32_t wait = lv_timer_handler();
-        cyd_unlock();
-        int64_t now = esp_timer_get_time();
-        if (now - last_flush > 2000000) { /* ghi log ra thẻ mỗi 2 s */
-            cyd_log_flush();
-            last_flush = now;
-        }
-        if (wait > 30) wait = 30;
-        if (wait < 5) wait = 5;
-        vTaskDelay(pdMS_TO_TICKS(wait));
-    }
-}
 
 static void stable_cb(void *arg) { s_boot_count = 0; } /* chạy ổn 10 s -> reset bộ đếm */
 
@@ -256,66 +226,25 @@ static void check_escape(void)
     }
 }
 
-esp_err_t cyd_init(const char *tool_name)
+esp_err_t cyd_sys_init(const char *tool_name)
 {
     s_tool = tool_name;
-    bool is_launcher = strcmp(tool_name, "launcher") == 0;
-    gpio_config_t led = {.pin_bit_mask = (1ULL << CYD_LED_R) | (1ULL << CYD_LED_G) | (1ULL << CYD_LED_B),
-                         .mode = GPIO_MODE_OUTPUT};
-    gpio_config(&led);
-    cyd_led(0, 0, 0);
+    s_launcher = strcmp(tool_name, "launcher") == 0;
+    cyd_led_init();
 
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         nvs_flash_erase();
         nvs_flash_init();
     }
-    if (!is_launcher) {
+    if (!s_launcher) {
         /* app đã chạy được -> huỷ rollback nếu bật */
         esp_ota_mark_app_valid_cancel_rollback();
         check_escape();
     }
-
     sd_mount();
     cfg_load();
     log_open();
     cyd_log_printf("%s start, reset=%d", tool_name, esp_reset_reason());
-
-    s_lv_mutex = xSemaphoreCreateRecursiveMutex();
-    lv_init();
-    static lv_disp_draw_buf_t draw;
-    const size_t lines = 20;
-    lv_color_t *b1 = heap_caps_malloc(CYD_HRES * lines * sizeof(lv_color_t), MALLOC_CAP_DMA);
-    lv_color_t *b2 = heap_caps_malloc(CYD_HRES * lines * sizeof(lv_color_t), MALLOC_CAP_DMA);
-    if (!b1 || !b2) return ESP_ERR_NO_MEM;
-    lv_disp_draw_buf_init(&draw, b1, b2, CYD_HRES * lines);
-
-    static lv_disp_drv_t disp;
-    lv_disp_drv_init(&disp);
-    disp.hor_res = CYD_HRES;
-    disp.ver_res = CYD_VRES;
-    disp.flush_cb = cyd_display_flush;
-    disp.draw_buf = &draw;
-    cyd_display_init(&disp, cyd_cfg_int("lcd_madctl", 0x68), cyd_cfg_int("lcd_invert", 0));
-    lv_disp_t *d = lv_disp_drv_register(&disp);
-    lv_theme_t *th = lv_theme_default_init(d, lv_palette_main(LV_PALETTE_BLUE), lv_palette_main(LV_PALETTE_TEAL),
-                                           true, LV_FONT_DEFAULT);
-    lv_disp_set_theme(d, th);
-
-    cyd_touch_init();
-    static lv_indev_drv_t indev;
-    lv_indev_drv_init(&indev);
-    indev.type = LV_INDEV_TYPE_POINTER;
-    indev.read_cb = cyd_touch_read;
-    lv_indev_drv_register(&indev);
-
-    const esp_timer_create_args_t ta = {.callback = tick_cb, .name = "lvtick"};
-    esp_timer_handle_t tick;
-    esp_timer_create(&ta, &tick);
-    esp_timer_start_periodic(tick, 5000);
-    xTaskCreatePinnedToCore(lvgl_task, "lvgl", 6144, NULL, 5, NULL, 1);
-    /* Chưa hiệu chỉnh, hoặc giữ tay trên màn lúc khởi động -> màn hiệu chỉnh */
-    if (!cyd_touch_calibrated() || cyd_touch_held(300)) cyd_touch_calibrate();
-    ESP_LOGI(TAG, "init xong (SD=%d, log=%s)", s_sd, s_log_path);
     return ESP_OK;
 }
