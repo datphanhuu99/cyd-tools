@@ -4,6 +4,10 @@
  *   UART : TX = IO22, RX = IO27 (hoặc IO35 chỉ nghe)
  *   CAN  : TWAI TX = IO22 -> SN65HVD230 D, TWAI RX = IO27 <- SN65HVD230 R
  *   I2C  : SCL = IO22, SDA = IO27 (pull-up nội ~45k, nên thêm 4k7 ngoài)
+ * Nút "PC": chuyển tiếp qua cổng USB (UART0/CH340) về máy tính:
+ *   UART : cầu nối trong suốt 2 chiều (PC <-> thiết bị)
+ *   CAN  : giao thức slcan/Lawicel (Linux: slcand -> can0; SavvyCAN, python-can...)
+ *   Khi bật, log ESP bị tắt để không lẫn vào dữ liệu.
  */
 #include <ctype.h>
 #include <stdarg.h>
@@ -22,6 +26,7 @@
 #define PIN_A CYD_IO22 /* UART TX / CAN TX / I2C SCL */
 #define PIN_B CYD_IO27 /* UART RX / CAN RX / I2C SDA */
 #define UARTN UART_NUM_1
+#define PCU UART_NUM_0 /* USB-serial CH340 */
 #define CON_MAX 3000
 
 typedef enum { MODE_NONE, MODE_UART, MODE_CAN, MODE_I2C } mode_t_;
@@ -38,6 +43,8 @@ static lv_obj_t *s_tv, *s_status, *s_kb;
 static lv_obj_t *s_uart_con, *s_uart_lbl, *s_uart_baud, *s_uart_rx35, *s_uart_in, *s_uart_crlf;
 static lv_obj_t *s_can_con, *s_can_lbl, *s_can_rate, *s_can_id, *s_can_mask, *s_can_listen, *s_can_in;
 static lv_obj_t *s_i2c_lbl;
+static volatile bool s_pc; /* đang chuyển tiếp về PC */
+static int s_pc_baud = 115200;
 
 static const int BAUDS[] = {9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600};
 #define NBAUD (sizeof BAUDS / sizeof BAUDS[0])
@@ -135,6 +142,25 @@ static void stop_all(void)
     gpio_reset_pin(PIN_B);
 }
 
+/* ---------- PC (USB) ---------- */
+static void pc_write(const void *d, size_t n)
+{
+    if (s_pc) uart_write_bytes(PCU, d, n);
+}
+
+/* frame -> slcan: tIIILDD.. / TIIIIIIIILDD.. / rIIIL / RIIIIIIIIL + CR */
+static void slcan_frame(const twai_message_t *m)
+{
+    if (!s_pc) return;
+    char b[40];
+    int o = m->extd ? sprintf(b, "%c%08X%d", m->rtr ? 'R' : 'T', (unsigned)m->identifier, m->data_length_code)
+                    : sprintf(b, "%c%03X%d", m->rtr ? 'r' : 't', (unsigned)m->identifier, m->data_length_code);
+    if (!m->rtr)
+        for (int i = 0; i < m->data_length_code && i < 8; i++) o += sprintf(b + o, "%02X", m->data[i]);
+    b[o++] = '\r';
+    pc_write(b, o);
+}
+
 /* ---------- UART ---------- */
 static int uart_rx_pin(void) { return lv_obj_has_state(s_uart_rx35, LV_STATE_CHECKED) ? CYD_IO35 : PIN_B; }
 
@@ -160,6 +186,7 @@ static void uart_rx_task(void *arg)
     while (s_mode == MODE_UART) {
         int n = uart_read_bytes(UARTN, buf, sizeof buf, pdMS_TO_TICKS(50));
         if (n <= 0) continue;
+        pc_write(buf, n);
         int o = 0;
         for (int i = 0; i < n; i++) {
             uint8_t ch = buf[i];
@@ -304,7 +331,10 @@ static void can_rx_task(void *arg)
 {
     twai_message_t m;
     while (s_mode == MODE_CAN) {
-        if (twai_receive(&m, pdMS_TO_TICKS(50)) == ESP_OK) can_print(&m, "RX");
+        if (twai_receive(&m, pdMS_TO_TICKS(50)) == ESP_OK) {
+            can_print(&m, "RX");
+            slcan_frame(&m);
+        }
     }
     vTaskDelete(NULL);
 }
@@ -403,6 +433,125 @@ static void can_send_cb(lv_event_t *e)
     esp_err_t r = twai_transmit(&m, pdMS_TO_TICKS(100));
     if (r == ESP_OK) can_print(&m, "TX");
     else set_status("TX loi: %s", esp_err_to_name(r));
+}
+
+/* ---------- slcan từ PC ---------- */
+static int s_slc_kbps = 500;
+
+/* Mở CAN theo lệnh PC (O = normal, L = listen-only) */
+static bool pc_can_open(int kbps, bool listen)
+{
+    if (s_worker_busy) return false;
+    stop_all();
+    if (can_start(kbps, listen, 0, 0) != ESP_OK) return false;
+    s_mode = MODE_CAN;
+    xTaskCreate(can_rx_task, "crx", 3072, NULL, 6, &s_rx_task);
+    if (cyd_lock(300)) {
+        for (int i = 0; i < (int)NRATE; i++)
+            if (RATES[i] == kbps) lv_dropdown_set_selected(s_can_rate, i + 1);
+        if (listen) lv_obj_add_state(s_can_listen, LV_STATE_CHECKED);
+        else lv_obj_clear_state(s_can_listen, LV_STATE_CHECKED);
+        cyd_unlock();
+    }
+    set_status("PC slcan: CAN %dk%s", kbps, listen ? " listen" : "");
+    return true;
+}
+
+static bool slcan_tx(const char *l)
+{
+    if (s_mode != MODE_CAN) return false;
+    bool ext = l[0] == 'T' || l[0] == 'R', rtr = l[0] == 'r' || l[0] == 'R';
+    int idlen = ext ? 8 : 3;
+    size_t len = strlen(l);
+    if (len < (size_t)idlen + 2) return false;
+    char tmp[9] = {0};
+    memcpy(tmp, l + 1, idlen);
+    twai_message_t m = {0};
+    m.identifier = strtoul(tmp, NULL, 16);
+    m.extd = ext;
+    m.rtr = rtr;
+    m.data_length_code = l[1 + idlen] - '0';
+    if (m.data_length_code > 8) return false;
+    if (!rtr) {
+        if (len < (size_t)idlen + 2 + m.data_length_code * 2) return false;
+        for (int i = 0; i < m.data_length_code; i++) {
+            char b[3] = {l[2 + idlen + i * 2], l[3 + idlen + i * 2], 0};
+            m.data[i] = strtoul(b, NULL, 16);
+        }
+    }
+    if (twai_transmit(&m, pdMS_TO_TICKS(50)) != ESP_OK) return false;
+    can_print(&m, "TX");
+    return true;
+}
+
+static void slcan_cmd(const char *l)
+{
+    static const int S_RATES[] = {0, 20, 50, 100, 125, 250, 500, 800, 1000}; /* S0..S8, S0=10k không hỗ trợ */
+    bool ok = true;
+    switch (l[0]) {
+    case 'S': {
+        int i = l[1] - '0';
+        ok = i >= 1 && i <= 8 && (i != 1); /* 20k chưa có timing */
+        if (ok) s_slc_kbps = S_RATES[i];
+        break;
+    }
+    case 'O': ok = pc_can_open(s_slc_kbps, false); break;
+    case 'L': ok = pc_can_open(s_slc_kbps, true); break;
+    case 'C':
+        if (s_mode == MODE_CAN) stop_all();
+        set_status("PC slcan: dong CAN");
+        break;
+    case 't': case 'T': case 'r': case 'R':
+        ok = slcan_tx(l);
+        if (ok) pc_write(l[0] == 't' || l[0] == 'r' ? "z" : "Z", 1);
+        break;
+    case 'V': pc_write("V1013", 5); break;
+    case 'N': pc_write("NCYD1", 5); break;
+    case 'F': pc_write("F00", 3); break;
+    case 'Z': case 'X': case 'M': case 'm': case 'W': case 'Q': case 'U': break;
+    default: ok = false;
+    }
+    pc_write(ok ? "\r" : "\a", 1);
+}
+
+static void pc_task(void *arg)
+{
+    uint8_t buf[128];
+    char line[40];
+    int ln = 0;
+    for (;;) {
+        int n = uart_read_bytes(PCU, buf, sizeof buf, pdMS_TO_TICKS(20));
+        if (n <= 0 || !s_pc) continue;
+        if (s_mode == MODE_UART) { /* cầu nối trong suốt */
+            uart_write_bytes(UARTN, buf, n);
+            continue;
+        }
+        for (int i = 0; i < n; i++) { /* còn lại: lệnh slcan, kết thúc bằng CR */
+            char c = buf[i];
+            if (c == '\r' || c == '\n') {
+                if (ln) {
+                    line[ln] = 0;
+                    slcan_cmd(line);
+                }
+                ln = 0;
+            } else if (ln < (int)sizeof line - 1) {
+                line[ln++] = c;
+            }
+        }
+    }
+}
+
+static void pc_toggle_cb(lv_event_t *e)
+{
+    bool on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    if (on) {
+        esp_log_level_set("*", ESP_LOG_NONE); /* log ESP đi chung UART0 -> tắt */
+        uart_flush_input(PCU);
+    }
+    s_pc = on;
+    if (!on) esp_log_level_set("*", ESP_LOG_INFO);
+    if (on) set_status("PC on (%d baud): UART=cau noi, CAN=slcan", s_pc_baud);
+    else set_status("PC off");
 }
 
 /* ---------- I2C ---------- */
@@ -555,10 +704,20 @@ static void build_ui(void)
     lv_obj_t *scr = lv_scr_act();
     cyd_launcher_button(scr);
     s_status = lv_label_create(scr);
-    lv_obj_set_width(s_status, CYD_HRES - 104);
+    lv_obj_set_width(s_status, CYD_HRES - 104 - 50);
     lv_label_set_long_mode(s_status, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_font(s_status, &lv_font_montserrat_12, 0);
     lv_obj_align(s_status, LV_ALIGN_TOP_LEFT, 102, 9);
+
+    /* Nút bật chuyển tiếp về PC qua USB */
+    lv_obj_t *pc = lv_btn_create(scr);
+    lv_obj_add_flag(pc, LV_OBJ_FLAG_CHECKABLE);
+    lv_obj_set_size(pc, 46, 28);
+    lv_obj_align(pc, LV_ALIGN_TOP_RIGHT, -2, 2);
+    lv_obj_t *pl = lv_label_create(pc);
+    lv_label_set_text(pl, LV_SYMBOL_USB);
+    lv_obj_center(pl);
+    lv_obj_add_event_cb(pc, pc_toggle_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
     s_tv = lv_tabview_create(scr, LV_DIR_TOP, 26);
     lv_obj_set_size(s_tv, CYD_HRES, CYD_VRES - 32);
@@ -624,6 +783,11 @@ void app_main(void)
 {
     s_rb = xRingbufferCreate(4096, RINGBUF_TYPE_BYTEBUF);
     ESP_ERROR_CHECK(cyd_init("comm"));
+    /* USB-serial (UART0): baud lấy từ config {"comm": {"pc_baud": 921600}} */
+    s_pc_baud = cyd_cfg_int("pc_baud", 115200);
+    uart_driver_install(PCU, 1024, 2048, 0, NULL, 0);
+    uart_set_baudrate(PCU, s_pc_baud);
+    xTaskCreate(pc_task, "pc", 4096, NULL, 6, NULL);
     cyd_lock(-1);
     build_ui();
     cyd_unlock();
