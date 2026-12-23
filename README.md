@@ -79,3 +79,13 @@ Trạng thái nút được nhớ qua reset (mở cổng serial trên PC thườ
   sudo slcand -o -s6 -t hw -S 115200 /dev/ttyUSB0 can0 && sudo ip link set can0 up
   candump can0
   ```
+
+## Đẩy firmware vào thẻ SD qua cáp USB (không rút thẻ)
+Launcher nhận file qua USB-serial (UART0), ghi vào `/sd/fw/`, kiểm tra CRC32. Cần `pip install pyserial esptool`.
+```
+scripts/cyd-push.py tools/comm/build/comm.bin        # chép vào /sd/fw/comm.bin (~7 s ở 921600)
+scripts/cyd-push.py --run tools/comm/build/comm.bin  # chép rồi nạp + chạy (fw trùng SHA thì chạy luôn)
+scripts/cyd-push.py --ls                             # liệt kê, * = đang nằm trong flash
+```
+Script dùng esptool xoá `otadata` để đưa board về launcher (`--no-reset` nếu đang ở launcher sẵn).
+Giao thức (dòng lệnh, xem `launcher/main/main.c`): `CYDPING`, `CYDBAUD`, `CYDLS`, `CYDPUT <tên> <size> <crc32>`, `CYDRUN <tên>`.
