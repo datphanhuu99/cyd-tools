@@ -836,15 +836,16 @@ void app_main(void)
     uart_driver_install(PCU, 1024, 2048, 0, NULL, 0);
     uart_set_baudrate(PCU, s_pc_baud);
     xTaskCreate(pc_task, "pc", 4096, NULL, 6, NULL);
+    cyd_lock(-1);
+    build_ui();
+    cyd_unlock();
+    /* khôi phục nút USB sau build_ui (s_pc_btn phải tồn tại) */
     if (pc_saved()) {
         cyd_lock(-1);
         lv_obj_add_state(s_pc_btn, LV_STATE_CHECKED);
         cyd_unlock();
         pc_enable(true);
     }
-    cyd_lock(-1);
-    build_ui();
-    cyd_unlock();
     /* Mặc định từ config.json: {"comm": {"uart_baud": 115200}} */
     int b = cyd_cfg_int("uart_baud", 115200);
     for (int i = 0; i < (int)NBAUD; i++)
