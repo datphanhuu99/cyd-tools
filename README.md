@@ -6,7 +6,7 @@ một **launcher** (app factory) chọn tool từ thẻ SD, cùng các tool ch�
 | Thư mục | Nội dung |
 |---|---|
 | `components/cyd_common` | Màn ILI9341 + touch XPT2046 + LVGL 8.3, SD, `/sd/config.json`, log, `cyd_return_to_launcher()` |
-| `launcher/` | App factory: liệt kê `/sd/fw/*.bin`, chép vào `ota_0` (thanh tiến trình, verify), reboot |
+| `launcher/` | App factory: liệt kê `/sd/fw/*.bin`, chép vào `ota_0` (thanh tiến trình, verify), reboot. File trùng SHA256 với fw đang trong `ota_0` (đánh dấu ✓) thì chạy luôn, không ghi flash lại |
 | `tools/comm/` | UART / CAN (TWAI) / I2C scan → `comm.bin` |
 | `partitions.csv` | Bảng phân vùng chung (mọi app dùng chung) |
 | `sd-example/` | Mẫu nội dung thẻ SD |

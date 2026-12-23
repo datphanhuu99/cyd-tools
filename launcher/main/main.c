@@ -22,6 +22,26 @@ static const esp_partition_t *ota0(void)
     return esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
 }
 
+/* SHA256 của image đang nằm trong ota_0 (tính 1 lần lúc khởi động) */
+static uint8_t s_ota_sha[32];
+static bool s_ota_sha_ok;
+
+/* File .bin do ESP-IDF build có SHA256 của image gắn ở 32 byte cuối (hash_appended).
+ * Trùng với image trong ota_0 -> fw đó đã được nạp, chạy luôn khỏi ghi flash. */
+static bool file_in_ota0(const char *name)
+{
+    if (!s_ota_sha_ok) return false;
+    char path[320];
+    snprintf(path, sizeof path, FW_DIR "/%s", name);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    uint8_t hdr[24], tail[32];
+    bool ok = fread(hdr, 1, sizeof hdr, f) == sizeof hdr && hdr[0] == 0xE9 && hdr[23] == 1 /* hash_appended */
+              && fseek(f, -32, SEEK_END) == 0 && fread(tail, 1, 32, f) == 32 && memcmp(tail, s_ota_sha, 32) == 0;
+    fclose(f);
+    return ok;
+}
+
 static void set_status(const char *fmt, const char *arg)
 {
     if (cyd_lock(1000)) {
@@ -123,9 +143,13 @@ static void confirm_cb(lv_event_t *e)
 {
     lv_obj_t *mb = lv_event_get_current_target(e);
     const char *txt = lv_msgbox_get_active_btn_text(mb);
-    bool ok = txt && strcmp(txt, "Flash") == 0;
+    bool ok = txt && (strcmp(txt, "Flash") == 0 || strcmp(txt, "Reflash") == 0);
+    bool run = txt && strcmp(txt, "Run") == 0;
     lv_msgbox_close(mb);
-    if (ok) {
+    if (run) {
+        set_status("Already loaded, starting %s", s_sel);
+        boot_ota0();
+    } else if (ok) {
         show_progress();
         xTaskCreate(flash_task, "flash", 6144, NULL, 4, NULL);
     }
@@ -136,7 +160,10 @@ static void file_cb(lv_event_t *e)
     const char *name = lv_list_get_btn_text(s_list, lv_event_get_target(e));
     strlcpy(s_sel, name, sizeof s_sel);
     static const char *btns[] = {"Flash", "Cancel", ""};
-    lv_obj_t *mb = lv_msgbox_create(NULL, "Flash firmware?", s_sel, btns, false);
+    static const char *btns_loaded[] = {"Run", "Reflash", "Cancel", ""};
+    bool loaded = file_in_ota0(s_sel);
+    lv_obj_t *mb = loaded ? lv_msgbox_create(NULL, "Da nap san (khong can ghi flash)", s_sel, btns_loaded, false)
+                          : lv_msgbox_create(NULL, "Flash firmware?", s_sel, btns, false);
     lv_obj_center(mb);
     lv_obj_add_event_cb(mb, confirm_cb, LV_EVENT_VALUE_CHANGED, NULL);
 }
@@ -194,7 +221,8 @@ static void build_ui(void)
     while (d && (e = readdir(d))) {
         size_t n = strlen(e->d_name);
         if (n > 4 && strcasecmp(e->d_name + n - 4, ".bin") == 0) {
-            lv_obj_t *b = lv_list_add_btn(s_list, LV_SYMBOL_FILE, e->d_name);
+            bool cur = file_in_ota0(e->d_name); /* fw đang nằm trong flash: đánh dấu ✓ */
+            lv_obj_t *b = lv_list_add_btn(s_list, cur ? LV_SYMBOL_OK : LV_SYMBOL_FILE, e->d_name);
             lv_obj_add_event_cb(b, file_cb, LV_EVENT_CLICKED, NULL);
             count++;
         }
@@ -208,6 +236,8 @@ static void build_ui(void)
 void app_main(void)
 {
     ESP_ERROR_CHECK(cyd_init("launcher"));
+    s_ota_sha_ok = ota0() && esp_partition_get_sha256(ota0(), s_ota_sha) == ESP_OK;
+    ESP_LOGI(TAG, "ota_0 sha %02x%02x%02x%02x (%d)", s_ota_sha[0], s_ota_sha[1], s_ota_sha[2], s_ota_sha[3], s_ota_sha_ok);
     ESP_LOGI(TAG, "running from %s", esp_ota_get_running_partition()->label);
     cyd_lock(-1);
     build_ui();
