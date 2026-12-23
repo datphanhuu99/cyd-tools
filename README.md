@@ -70,3 +70,12 @@ Chỉ một chế độ chạy tại một thời điểm; **đổi tab = nhả 
 
 ## Build
 Xem `AGENTS.md`.
+
+## Chuyển tiếp về PC (comm, nút USB góc trên-phải)
+Trạng thái nút được nhớ qua reset (mở cổng serial trên PC thường reset board). Khi bật, log ESP bị chặn.
+- **UART**: cầu nối trong suốt PC ↔ thiết bị, mở `/dev/ttyUSB0` ở `pc_baud` (mặc định 115200, đặt trong `{"comm": {"pc_baud": 921600}}`).
+- **CAN**: slcan/Lawicel (S2–S8, O/L/C, t/T/r/R, V/F/N). Linux:
+  ```
+  sudo slcand -o -s6 -t hw -S 115200 /dev/ttyUSB0 can0 && sudo ip link set can0 up
+  candump can0
+  ```
