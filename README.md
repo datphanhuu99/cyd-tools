@@ -158,3 +158,9 @@ Không làm (và lý do):
   tới chỗ đếm crash/giữ BOOT) — đổi ~vài chục ms lấy mất đường cứu hộ, không đáng.
 - SD 40 MHz: sau khi đọc song song, chờ SD chỉ còn 29 ms/3.6 s, nhận file thì bị giới hạn bởi UART → không có lợi đo được.
 - Đổi kích thước buffer vẽ LVGL / `LV_MEM`: RAM của launcher còn dư (>160 KB heap), không phải điểm nghẽn.
+
+## App Android CYD Nav (`android/`)
+Điện thoại làm phần nặng (GPS, tìm địa điểm Nominatim, lộ trình OSRM, đường OSM từ Overpass, đổi ra toạ độ dm, rút gọn)
+rồi gửi qua BLE cho tool `tools/nav` vẽ — giao thức ở `docs/nav-protocol.md`.
+Build: `/mnt/workspace/datphan/project/_docker/build.sh cyd-nav` → `_out/cyd-nav/app-debug-latest.apk`. Chi tiết: `android/AGENTS.md`.
+Dữ liệu bản đồ © OpenStreetMap contributors.
