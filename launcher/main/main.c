@@ -1,0 +1,199 @@
+/* Launcher (factory app): chọn firmware /sd/fw/<tên>.bin, chép vào ota_0, boot vào đó. */
+#include <dirent.h>
+#include <string.h>
+#include <sys/stat.h>
+#include "cyd.h"
+#include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#define FW_DIR CYD_SD_MOUNT "/fw"
+#define CHUNK 4096
+
+static const char *TAG = "launcher";
+static lv_obj_t *s_list, *s_status;
+static char s_sel[300];
+static lv_obj_t *s_bar, *s_bar_lbl;
+
+static const esp_partition_t *ota0(void)
+{
+    return esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
+}
+
+static void set_status(const char *fmt, const char *arg)
+{
+    if (cyd_lock(1000)) {
+        lv_label_set_text_fmt(s_status, fmt, arg);
+        cyd_unlock();
+    }
+}
+
+static void progress(int pct)
+{
+    if (cyd_lock(1000)) {
+        lv_bar_set_value(s_bar, pct, LV_ANIM_OFF);
+        lv_label_set_text_fmt(s_bar_lbl, "%d%%", pct);
+        cyd_unlock();
+    }
+}
+
+static void boot_ota0(void)
+{
+    esp_err_t err = esp_ota_set_boot_partition(ota0());
+    if (err != ESP_OK) {
+        set_status("Set boot failed: %s", esp_err_to_name(err));
+        return;
+    }
+    cyd_log_printf("boot ota_0");
+    cyd_log_flush();
+    vTaskDelay(pdMS_TO_TICKS(300));
+    esp_restart();
+}
+
+/* Chép file vào ota_0. esp_ota_end() kiểm tra header + checksum/SHA256 của image. */
+static void flash_task(void *arg)
+{
+    const esp_partition_t *p = ota0();
+    char path[320];
+    snprintf(path, sizeof path, FW_DIR "/%s", s_sel);
+    FILE *f = fopen(path, "rb");
+    esp_ota_handle_t h = 0;
+    uint8_t *buf = malloc(CHUNK);
+    esp_err_t err = ESP_FAIL;
+    struct stat st;
+    if (!f || !buf || stat(path, &st) != 0) {
+        set_status("Cannot open %s", s_sel);
+        goto out;
+    }
+    if (st.st_size > p->size) {
+        set_status("File too big: %s", s_sel);
+        goto out;
+    }
+    size_t n = fread(buf, 1, CHUNK, f);
+    if (n < 32 || buf[0] != 0xE9) { /* ESP_IMAGE_HEADER_MAGIC */
+        set_status("Not an ESP32 image: %s", s_sel);
+        goto out;
+    }
+    set_status("Writing %s ...", s_sel);
+    cyd_log_printf("flash %s (%ld B)", path, (long)st.st_size);
+    err = esp_ota_begin(p, st.st_size, &h);
+    size_t done = 0;
+    int last = -1;
+    while (err == ESP_OK && n > 0) {
+        err = esp_ota_write(h, buf, n);
+        done += n;
+        int pct = (int)(done * 100 / st.st_size);
+        if (pct != last) {
+            progress(pct);
+            last = pct;
+        }
+        n = fread(buf, 1, CHUNK, f);
+    }
+    if (err == ESP_OK) err = esp_ota_end(h);
+    else if (h) esp_ota_abort(h);
+    if (err != ESP_OK) {
+        set_status("Write/verify error: %s", esp_err_to_name(err));
+        cyd_log_printf("flash fail %s", esp_err_to_name(err));
+        goto out;
+    }
+    set_status("OK, rebooting into %s", s_sel);
+out:
+    if (f) fclose(f);
+    free(buf);
+    if (err == ESP_OK) boot_ota0();
+    vTaskDelete(NULL);
+}
+
+static void show_progress(void)
+{
+    lv_obj_t *scr = lv_scr_act();
+    lv_obj_add_flag(s_list, LV_OBJ_FLAG_HIDDEN);
+    s_bar = lv_bar_create(scr);
+    lv_obj_set_size(s_bar, 280, 24);
+    lv_obj_align(s_bar, LV_ALIGN_CENTER, 0, 0);
+    lv_bar_set_range(s_bar, 0, 100);
+    s_bar_lbl = lv_label_create(scr);
+    lv_obj_align_to(s_bar_lbl, s_bar, LV_ALIGN_OUT_BOTTOM_MID, 0, 8);
+    lv_label_set_text(s_bar_lbl, "0%");
+}
+
+static void confirm_cb(lv_event_t *e)
+{
+    lv_obj_t *mb = lv_event_get_current_target(e);
+    const char *txt = lv_msgbox_get_active_btn_text(mb);
+    bool ok = txt && strcmp(txt, "Flash") == 0;
+    lv_msgbox_close(mb);
+    if (ok) {
+        show_progress();
+        xTaskCreate(flash_task, "flash", 6144, NULL, 4, NULL);
+    }
+}
+
+static void file_cb(lv_event_t *e)
+{
+    const char *name = lv_list_get_btn_text(s_list, lv_event_get_target(e));
+    strlcpy(s_sel, name, sizeof s_sel);
+    static const char *btns[] = {"Flash", "Cancel", ""};
+    lv_obj_t *mb = lv_msgbox_create(NULL, "Flash firmware?", s_sel, btns, false);
+    lv_obj_center(mb);
+    lv_obj_add_event_cb(mb, confirm_cb, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
+static void run_cb(lv_event_t *e) { boot_ota0(); }
+
+static void build_ui(void)
+{
+    lv_obj_t *scr = lv_scr_act();
+    lv_obj_t *t = lv_label_create(scr);
+    lv_label_set_text(t, "CYD Launcher");
+    lv_obj_set_style_text_font(t, &lv_font_montserrat_14, 0);
+    lv_obj_align(t, LV_ALIGN_TOP_LEFT, 6, 8);
+
+    /* Nút chạy lại app hiện có trong ota_0 */
+    esp_app_desc_t desc;
+    if (esp_ota_get_partition_description(ota0(), &desc) == ESP_OK) {
+        lv_obj_t *b = lv_btn_create(scr);
+        lv_obj_set_size(b, 150, 28);
+        lv_obj_align(b, LV_ALIGN_TOP_RIGHT, -2, 2);
+        lv_obj_t *l = lv_label_create(b);
+        lv_label_set_text_fmt(l, LV_SYMBOL_PLAY " %.12s %.8s", desc.project_name, desc.version);
+        lv_obj_center(l);
+        lv_obj_add_event_cb(b, run_cb, LV_EVENT_CLICKED, NULL);
+    }
+
+    s_list = lv_list_create(scr);
+    lv_obj_set_size(s_list, CYD_HRES - 8, CYD_VRES - 62);
+    lv_obj_align(s_list, LV_ALIGN_TOP_MID, 0, 34);
+
+    s_status = lv_label_create(scr);
+    lv_obj_set_width(s_status, CYD_HRES - 8);
+    lv_label_set_long_mode(s_status, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_status, LV_ALIGN_BOTTOM_LEFT, 4, -4);
+
+    int count = 0;
+    DIR *d = cyd_sd_mounted() ? opendir(FW_DIR) : NULL;
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        size_t n = strlen(e->d_name);
+        if (n > 4 && strcasecmp(e->d_name + n - 4, ".bin") == 0) {
+            lv_obj_t *b = lv_list_add_btn(s_list, LV_SYMBOL_FILE, e->d_name);
+            lv_obj_add_event_cb(b, file_cb, LV_EVENT_CLICKED, NULL);
+            count++;
+        }
+    }
+    if (d) closedir(d);
+    if (!cyd_sd_mounted()) lv_label_set_text(s_status, "No SD card");
+    else if (!count) lv_label_set_text(s_status, "No /sd/fw/*.bin found");
+    else lv_label_set_text_fmt(s_status, "%d firmware - tap to flash", count);
+}
+
+void app_main(void)
+{
+    ESP_ERROR_CHECK(cyd_init("launcher"));
+    ESP_LOGI(TAG, "running from %s", esp_ota_get_running_partition()->label);
+    cyd_lock(-1);
+    build_ui();
+    cyd_unlock();
+}
