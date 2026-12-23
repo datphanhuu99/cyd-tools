@@ -8,18 +8,19 @@ Stack: ESP-IDF v4.4.8 (C), LVGL 8.3 qua IDF component manager (`components/cyd_u
 `components/`: `cyd_bsp` (chân, màn, touch thô, LED) → `cyd_sys` (NVS, SD, config, log, boot) →
 `cyd_ui` (LVGL, hiệu chỉnh, `cyd.h`/`cyd_init`) ; `cyd_fwstore` (kho /sd/fw, nạp ota_0) → `cyd_link` (giao thức USB).
 Phụ thuộc một chiều, chỉ `cyd_ui` được include LVGL. Sơ đồ + hướng dẫn tool mới: README.
-`launcher/` (UI trên fwstore + link), `tools/<tên>/`, `scripts/cyd-push.py` (phải tương thích dây với `cyd_link`).
+`launcher/` (UI trên fwstore + link), `tools/<tên>/`, `scripts/cyd-push.py`, `scripts/sysmon-host.py` (phải tương thích dây với `cyd_link`). Python: ruff sạch.
 
 ## Build (chạy ở gốc repo — wrapper chỉ mount thư mục hiện tại vào Docker)
 ```sh
 idf -C launcher   -B launcher/build   build
 idf -C tools/comm -B tools/comm/build build
+idf -C tools/sysmon -B tools/sysmon/build build
 idf -C tools/nav  -B tools/nav/build  build   # demo: sdkconfig có CONFIG_NAV_DEMO=y, -B tools/nav/build-demo
 # chép ra _out
 O=/mnt/workspace/datphan/project/_out/esp
 cp launcher/build/bootloader/bootloader.bin $O/launcher-bootloader.bin
 cp launcher/build/partition_table/partition-table.bin $O/launcher-partition-table.bin
-cp launcher/build/launcher.bin $O/ && cp tools/comm/build/comm.bin tools/nav/build/nav.bin $O/
+cp launcher/build/launcher.bin $O/ && cp tools/comm/build/comm.bin tools/nav/build/nav.bin tools/sysmon/build/sysmon.bin $O/
 ```
 `idf` = `~/.local/bin/idf` (image `builder-esp:v4.4.8`). Sửa `sdkconfig.defaults` → xoá `<app>/sdkconfig` rồi build lại.
 

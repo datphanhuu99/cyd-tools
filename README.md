@@ -13,6 +13,7 @@ một **launcher** (app factory) chọn tool từ thẻ SD, cùng các tool ch�
 | `launcher/` | App factory: chỉ còn UI (danh sách, xác nhận, thanh tiến trình). File trùng SHA256 với fw trong `ota_0` (✓) thì chạy luôn |
 | `tools/comm/` | UART / CAN (TWAI) / I2C scan → `comm.bin` |
 | `tools/nav/` | Màn dẫn đường BLE (bản đồ heading-up từ điện thoại) → `nav.bin` |
+| `tools/sysmon/` | Màn thông số máy Linux (CPU/nhiệt/RAM/GPU/mạng/đĩa) qua cáp USB, PC chạy `scripts/sysmon-host.py` → `sysmon.bin` |
 | `partitions.csv` | Bảng phân vùng chung (mọi app dùng chung) |
 | `sd-example/` | Mẫu nội dung thẻ SD |
 
@@ -29,6 +30,8 @@ tools/comm ──► cyd_ui (+LVGL) ──────────┘   (cyd_ui 
 - `cyd_link` chiếm UART0. Tool nào cần UART0 cho việc khác (comm: cầu nối PC/slcan) thì không bật link;
   tool khác có thể bật để `CYDBOOT` (về launcher) và `CYDLS`/`CYDPUT` chạy cả khi đang ở tool
   (`CYDRUN` trả `ERR not launcher` nếu app không cấp callback `run`).
+- `cyd_link_cfg_t.id` → `CYDPING` trả `PONG <id>` (launcher: `PONG`); `cyd_link_cfg_t.line` nhận các dòng
+  không phải lệnh `CYD*` đã biết (≤ 1024 B, vd `CYDSYS {...}` của sysmon) — dùng chung UART, không viết lại driver.
 
 ## Viết tool mới
 1. Copy `tools/comm` → `tools/<tên>`, đổi `project(<tên>)` trong `CMakeLists.txt`, xoá `build/`, `sdkconfig`.
@@ -129,6 +132,28 @@ chỉ dẫn rẽ theo `docs/nav-protocol.md`; CYD chỉ vẽ.
   scripts/nav-sim.py --laps 2 --grid 50 --half 1350 --chunk 242   # ~6000 điểm: thử giới hạn + đổi bản đồ
   ```
   In HELLO / ZOOM / ACK_MAP nhận từ CYD. BlueZ hay báo MTU 23 → gói 18 B (chậm); CYD log `mtu 247` thì ép `--chunk 242`.
+
+## Tool sysmon — thông số PC qua cáp USB
+Không dùng chân ngoài. PC Linux chạy `scripts/sysmon-host.py`, mỗi giây gửi một dòng `CYDSYS {json}` qua CH340/UART0
+(115200); giao thức ở `docs/sysmon-protocol.md`, mọi trường đều tuỳ chọn.
+- Trang tổng quan: 2 cung CPU % và nhiệt CPU (xanh → vàng → đỏ: CPU 60/85 %, nhiệt 65/80 °C), thanh RAM + swap,
+  GPU %/nhiệt (nếu có), mạng ↓/↑ và đĩa R/W (KB/s, M = MB/s), biểu đồ 60 s CPU % + nhiệt, hostname/uptime/load.
+  Chạm màn (ngoài nút) → trang từng nhân (cột theo %), chạm lại để quay về. Không có dữ liệu > 3 s → "Waiting for PC".
+- Vẫn bật `cyd_link`: `CYDPING` → `PONG sysmon`, `CYDBOOT`, `CYDLS`/`CYDPUT` dùng được khi đang chạy.
+  Log heap mỗi 30 s ra UART0 + `/sd/sysmon/log/` (PC bỏ qua dòng log).
+- Chạy trên PC (cần `pip install pyserial`, không cần psutil):
+  ```sh
+  scripts/sysmon-host.py                 # /dev/ttyUSB0, 1 s; board ở launcher → tự CYDRUN sysmon.bin
+  scripts/sysmon-host.py -i 0.5 -v       # in dòng gửi đi
+  scripts/sysmon-host.py --no-switch     # không tự chuyển app
+  scripts/sysmon-host.py --once          # chỉ in một dòng số liệu (không cần board)
+  ```
+  Board ở launcher: thẻ chưa có `sysmon.bin` thì script đẩy `tools/sysmon/build/sysmon.bin` (`--bin` để đổi) rồi chạy;
+  board ở tool khác có link → `CYDBOOT` trước. Mở cổng không kéo DTR/RTS; board reset/rút cáp → tự nối lại.
+- Cảm biến: CPU `/proc/stat` (tổng + từng nhân), RAM/swap `/proc/meminfo`, `/proc/loadavg`, `/proc/uptime`,
+  mạng `/proc/net/dev` (bỏ lo/docker/veth/br-/virbr/tun/tap), đĩa `/proc/diskstats` (đĩa vật lý, bỏ loop/dm/md/zram);
+  nhiệt CPU hwmon `coretemp` "Package id 0", `k10temp`/`zenpower` "Tctl"/"Tdie", không có thì `/sys/class/thermal`
+  (`x86_pkg_temp`...); GPU `nvidia-smi` (lỗi driver → thử lại mỗi 60 s), hoặc `amdgpu` (`gpu_busy_percent`, `temp1_input`, VRAM).
 
 ## Build
 Xem `AGENTS.md`.

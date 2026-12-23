@@ -7,7 +7,7 @@
  *   CYDPUT <tên.bin> <size> <crc32>  -> OK; mỗi khối 4096 B nhận đủ trả A; cuối DONE | ERR <lý do>
  *   CYDRUN <tên.bin>                 -> OK loaded | OK flash | ERR ...; app xử lý qua cb.run
  *   CYDBOOT                          -> OK, rồi về launcher (dùng được trong tool có bật link)
- * Dòng không nhận ra bị bỏ qua; log ESP có thể xen vào, phía PC chỉ đọc các từ khoá trên.
+ * Dòng không nhận ra (tối đa CYD_LINK_LINE_MAX byte) chuyển cho cb.line nếu có, không thì bỏ qua; log ESP có thể xen vào, phía PC chỉ đọc các từ khoá trên.
  * Tool đã dùng UART0 cho việc khác (vd comm: cầu nối PC) thì KHÔNG bật link.
  */
 #pragma once
@@ -27,7 +27,14 @@ typedef struct {
      * Đã trả lời PC trước khi gọi. NULL -> trả "ERR not launcher". */
     void (*run)(const char *name, bool loaded, void *ctx);
     void *ctx;
+    /* Tên trả kèm PONG ("PONG <id>"), để PC biết app nào đang chạy. NULL -> "PONG" (launcher). */
+    const char *id;
+    /* Dòng không phải lệnh CYD* đã biết (vd "CYDSYS {...}" của sysmon). Gọi trong task link: chép
+     * dữ liệu rồi trả về nhanh, đừng xử lý nặng ở đây. Có thể NULL. */
+    void (*line)(const char *line, void *ctx);
 } cyd_link_cfg_t;
+
+#define CYD_LINK_LINE_MAX 1024
 
 /* Cài driver UART0 + task xử lý, in "CYDL READY". cfg được chép lại. */
 esp_err_t cyd_link_start(const cyd_link_cfg_t *cfg);

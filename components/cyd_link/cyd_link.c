@@ -115,7 +115,7 @@ static void ls_cb(const char *name, long size, void *ctx)
 
 static void link_task(void *arg)
 {
-    char line[128];
+    static char line[CYD_LINK_LINE_MAX], raw[CYD_LINK_LINE_MAX];
     int ln = 0;
     uint8_t c;
     for (;;) {
@@ -125,13 +125,17 @@ static void link_task(void *arg)
             continue;
         }
         line[ln] = 0;
+        if (s_cfg.line) memcpy(raw, line, ln + 1);
         ln = 0;
         /* tách tối đa 4 từ bằng khoảng trắng */
         char *tok[4] = {0}, *save;
         int nt = 0;
         for (char *p = strtok_r(line, " ", &save); p && nt < 4; p = strtok_r(NULL, " ", &save)) tok[nt++] = p;
         if (!nt) continue;
-        if (strcmp(tok[0], "CYDPING") == 0) say("PONG");
+        if (strcmp(tok[0], "CYDPING") == 0) {
+            if (s_cfg.id) say("PONG %s", s_cfg.id);
+            else say("PONG");
+        }
         else if (strcmp(tok[0], "CYDBAUD") == 0 && nt == 2 && atol(tok[1]) >= 9600) {
             say("OK");
             uart_wait_tx_done(PCU, pdMS_TO_TICKS(100));
@@ -147,7 +151,7 @@ static void link_task(void *arg)
             say("OK");
             uart_wait_tx_done(PCU, pdMS_TO_TICKS(100));
             cyd_return_to_launcher();
-        }
+        } else if (s_cfg.line) s_cfg.line(raw, s_cfg.ctx);
     }
 }
 
