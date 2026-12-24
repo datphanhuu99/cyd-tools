@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>cyd-tools — Phan Huu Dat</title>
+<meta name="description" content="Launcher and debug tools (UART, CAN, I2C, slcan) for the CYD ESP32-2432S028R board.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="detail oss">
+<div class="wrap">
+<a class="back" href="https://datphanhuu99.github.io/portfolio/">← Phan Huu Dat · Portfolio</a>
+
+<header>
+  <h1>cyd-tools</h1>
+  <p class="tagline">Launcher and debug tools (UART, CAN, I2C, slcan) for the CYD ESP32-2432S028R board.</p>
+  <nav><a class="primary" href="https://github.com/datphanhuu99/cyd-tools">View on GitHub ↗</a></nav>
+  <ul class="tags"><li>ESP32</li><li>ESP-IDF</li><li>LVGL</li><li>CAN</li></ul>
+</header>
+
+
+<h2><span class="n">01</span> / Features</h2><ul class="grid"><li><h3>SD-card launcher</h3><p>A factory app that picks a tool from the SD card and flashes it to ota_0, skipping reflash when the SHA256 matches.</p></li><li><h3>comm tool</h3><p>UART, CAN (TWAI) and I2C scan, usable as a PC bridge / slcan.</p></li><li><h3>nav tool</h3><p>BLE navigation screen with a heading-up map from the phone.</p></li><li><h3>sysmon tool</h3><p>Linux system stats (CPU, temperature, RAM, GPU, network, disk) over USB, fed by scripts/sysmon-host.py.</p></li><li><h3>Layered components</h3><p>cyd_bsp, cyd_sys, cyd_ui (LVGL 8.3), cyd_fwstore and cyd_link with one-way dependencies.</p></li><li><h3>Write your own tool</h3><p>Copy tools/comm and call cyd_init() to get NVS, SD, config, log, display and touch.</p></li></ul>
+<h2><span class="n">02</span> / Get started</h2><pre><code>git clone https://github.com/datphanhuu99/cyd-tools
+# ESP-IDF project: see README.md for build steps per tool
+# launcher/, tools/comm, tools/nav, tools/sysmon</code></pre>
+
+
+<footer><span>Open source · <a href="https://github.com/datphanhuu99/cyd-tools">github.com/datphanhuu99/cyd-tools</a></span><span><a href="https://datphanhuu99.github.io/portfolio/#open-source">More projects →</a></span></footer>
+</div>
+</body>
+</html>
