@@ -83,6 +83,9 @@ esp_err_t cyd_ui_init(void)
     lv_theme_t *th = lv_theme_default_init(d, lv_palette_main(LV_PALETTE_BLUE), lv_palette_main(LV_PALETTE_TEAL),
                                            true, LV_FONT_DEFAULT);
     lv_disp_set_theme(d, th);
+    /* màn mặc định được tạo trước theme (nền trắng) -> chớp trắng lúc khởi động; tô đen ngay */
+    lv_obj_set_style_bg_color(lv_scr_act(), lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(lv_scr_act(), LV_OPA_COVER, 0);
 
     cyd_touch_init();
     static lv_indev_drv_t indev;
