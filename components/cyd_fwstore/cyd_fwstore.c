@@ -332,8 +332,17 @@ esp_err_t cyd_fw_rx_end(cyd_fw_rx_t *rx, uint32_t crc_want)
         cyd_fw_rx_abort(rx);
         return err;
     }
-    remove(rx->dst);
+    /* giữ bản cũ dưới tên .bak tới khi rename xong; lỗi thì khôi phục */
+    char bak[100];
+    snprintf(bak, sizeof bak, "%s.bak", rx->dst);
+    remove(bak);
+    bool had_old = rename(rx->dst, bak) == 0;
     err = rename(rx->tmp, rx->dst) == 0 ? ESP_OK : ESP_FAIL;
+    if (err == ESP_OK) {
+        if (had_old) remove(bak);
+    } else if (had_old) {
+        rename(bak, rx->dst);
+    }
     if (err == ESP_OK) {
         /* ghi đè đúng file đang nằm trong ota_0 -> SHA cache vẫn đúng (so theo nội dung) */
         cyd_log_printf("rx %s ok", rx->dst);
