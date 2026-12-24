@@ -15,6 +15,7 @@
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
 #include "sdmmc_cmd.h"
@@ -30,6 +31,10 @@ static const char *s_tool = "tool";
 static bool s_launcher;
 static FILE *s_log;
 static char s_log_path[64];
+static SemaphoreHandle_t s_log_mx;
+static int64_t s_log_flush_us;
+#define LOG_KEEP 10 /* số file log giữ lại mỗi tool */
+#define LOG_FLUSH_US 2000000
 
 /* Đếm số lần khởi động liên tiếp chưa "ổn định" để thoát vòng crash */
 static RTC_NOINIT_ATTR uint32_t s_boot_magic, s_boot_count;
@@ -154,19 +159,45 @@ static void log_open(void)
         if (n > max) max = n;
     }
     if (d) closedir(d);
+    /* xoay vòng: xoá file cũ, giữ LOG_KEEP-1 file gần nhất + file sắp tạo */
+    d = opendir(dir);
+    while (d && (e = readdir(d))) {
+        int n = atoi(e->d_name);
+        if (n > 0 && n <= max + 1 - LOG_KEEP) {
+            char old[96];
+            snprintf(old, sizeof old, "%s/%s", dir, e->d_name);
+            remove(old);
+        }
+    }
+    if (d) closedir(d);
+    s_log_mx = xSemaphoreCreateMutex();
     snprintf(s_log_path, sizeof s_log_path, "%s/%04d.txt", dir, max + 1);
     s_log = fopen(s_log_path, "w");
     if (!s_log) s_log_path[0] = 0;
 }
 
+/* gọi khi đang giữ s_log_mx */
+static void log_maybe_flush(void)
+{
+    int64_t now = esp_timer_get_time();
+    if (now - s_log_flush_us < LOG_FLUSH_US) return;
+    s_log_flush_us = now;
+    fflush(s_log);
+}
+
 void cyd_log_write(const void *data, size_t len)
 {
-    if (s_log) fwrite(data, 1, len, s_log);
+    if (!s_log || !s_log_mx) return;
+    xSemaphoreTake(s_log_mx, portMAX_DELAY);
+    fwrite(data, 1, len, s_log);
+    log_maybe_flush();
+    xSemaphoreGive(s_log_mx);
 }
 
 void cyd_log_printf(const char *fmt, ...)
 {
-    if (!s_log) return;
+    if (!s_log || !s_log_mx) return;
+    xSemaphoreTake(s_log_mx, portMAX_DELAY);
     unsigned ms = (unsigned)(esp_timer_get_time() / 1000);
     fprintf(s_log, "[%u.%03u] ", ms / 1000, ms % 1000);
     va_list ap;
@@ -174,13 +205,17 @@ void cyd_log_printf(const char *fmt, ...)
     vfprintf(s_log, fmt, ap);
     va_end(ap);
     fputc('\n', s_log);
+    log_maybe_flush();
+    xSemaphoreGive(s_log_mx);
 }
 
 void cyd_log_flush(void)
 {
-    if (s_log) {
+    if (s_log && s_log_mx) {
+        xSemaphoreTake(s_log_mx, portMAX_DELAY);
         fflush(s_log);
         fsync(fileno(s_log));
+        xSemaphoreGive(s_log_mx);
     }
 }
 
