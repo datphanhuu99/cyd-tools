@@ -32,6 +32,12 @@ Nạp launcher: `idf -C launcher -B launcher/build -p /dev/ttyUSB0 flash` (khôn
 `scripts/cyd-push.py --ls`, `scripts/cyd-push.py --run tools/comm/build/comm.bin`. Board in `CYDT ready|flash|ota0sha|crc32`
 (thời gian/heap) lên UART0. Launcher build với newlib nano: không dùng `%lld`/`%f` trong printf/log.
 
+## Test UI/UX
+UI là màn LCD 2.8" trên board (launcher LVGL). Chụp: ảnh điện thoại/camera chụp màn; app Android `android/` (CYD Nav) build bằng `/mnt/workspace/datphan/project/_docker/build.sh cyd-nav`, chụp bằng `adb exec-out screencap -p > shot.png`.
+
+## Bỏ qua khi đọc
+`*/build/`, `*/build-demo/`, `managed_components/`, `sdkconfig` (sinh), `.ruff_cache/`, `android/**/build/`.
+
 ## Lệch chuẩn
 - Không lint/format tự động (chưa có `.clang-format` chung cho ESP); style 4 space, K&R.
 - Không có test tự động: kiểm chứng = build sạch + test tay trên board.
