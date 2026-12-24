@@ -164,7 +164,7 @@ static void log_open(void)
     while (d && (e = readdir(d))) {
         int n = atoi(e->d_name);
         if (n > 0 && n <= max + 1 - LOG_KEEP) {
-            char old[96];
+            char old[320];
             snprintf(old, sizeof old, "%s/%s", dir, e->d_name);
             remove(old);
         }
