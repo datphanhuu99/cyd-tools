@@ -3,31 +3,52 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>cyd-tools — Phan Huu Dat</title>
+<meta name="color-scheme" content="light dark">
+<script>try{var t=localStorage.getItem('theme');if(t!=='light'&&t!=='dark')t=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';document.documentElement.dataset.theme=t}catch(e){}</script>
+<title>cyd-tools | Phan Huu Dat</title>
 <meta name="description" content="Launcher and debug tools (UART, CAN, I2C, slcan) for the CYD ESP32-2432S028R board.">
+<meta property="og:title" content="cyd-tools"><meta property="og:description" content="Launcher and debug tools (UART, CAN, I2C, slcan) for the CYD ESP32-2432S028R board.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <link rel="stylesheet" href="style.css">
+<style>:root{--acc-l:#d9380f;--acc-d:#fb8a63}</style>
 </head>
-<body class="detail oss">
-<div class="wrap">
-<a class="back" href="https://datphanhuu99.github.io/portfolio/">← Phan Huu Dat · Portfolio</a>
-
-<header>
-  <h1>cyd-tools</h1>
-  <p class="tagline">Launcher and debug tools (UART, CAN, I2C, slcan) for the CYD ESP32-2432S028R board.</p>
-  <nav><a class="primary" href="https://github.com/datphanhuu99/cyd-tools">View on GitHub ↗</a></nav>
-  <ul class="tags"><li>ESP32</li><li>ESP-IDF</li><li>LVGL</li><li>CAN</li></ul>
-</header>
-
-
-<h2><span class="n">01</span> / Features</h2><ul class="grid"><li><h3>SD-card launcher</h3><p>A factory app that picks a tool from the SD card and flashes it to ota_0, skipping reflash when the SHA256 matches.</p></li><li><h3>comm tool</h3><p>UART, CAN (TWAI) and I2C scan, usable as a PC bridge / slcan.</p></li><li><h3>nav tool</h3><p>BLE navigation screen with a heading-up map from the phone.</p></li><li><h3>sysmon tool</h3><p>Linux system stats (CPU, temperature, RAM, GPU, network, disk) over USB, fed by scripts/sysmon-host.py.</p></li><li><h3>Layered components</h3><p>cyd_bsp, cyd_sys, cyd_ui (LVGL 8.3), cyd_fwstore and cyd_link with one-way dependencies.</p></li><li><h3>Write your own tool</h3><p>Copy tools/comm and call cyd_init() to get NVS, SD, config, log, display and touch.</p></li></ul>
-<h2><span class="n">02</span> / Get started</h2><pre><code>git clone https://github.com/datphanhuu99/cyd-tools
-# ESP-IDF project: see README.md for build steps per tool
-# launcher/, tools/comm, tools/nav, tools/sysmon</code></pre>
-
-
-<footer><span>Open source · <a href="https://github.com/datphanhuu99/cyd-tools">github.com/datphanhuu99/cyd-tools</a></span><span><a href="https://datphanhuu99.github.io/portfolio/#open-source">More projects →</a></span></footer>
+<body>
+<header class="top"><div class="wrap"><nav>
+<a class="brand" href="#"><b>C</b><span>cyd-tools</span></a>
+<div class="nav-r">
+<a class="hm" href="#features">Features</a><a class="hm" href="#install">Get started</a>
+<a class="ico" href="https://github.com/datphanhuu99/cyd-tools" aria-label="cyd-tools on GitHub" title="GitHub"><svg width="19" height="19" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a>
+<button class="ico theme" type="button" aria-label="Switch theme"><svg class="moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5z"/></svg><svg class="sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5"/></svg></button>
+<a class="btn sm" href="#install">Get started</a>
+</div></nav></div></header>
+<main>
+<div class="glow"></div>
+<div class="wrap hero">
+<div>
+<span class="eyebrow"><i></i>ESP32-2432S028R</span>
+<h1>One tiny board, a whole <em>toolbox</em></h1>
+<p class="lede">Launcher and debug tools (UART, CAN, I2C, slcan) for the CYD ESP32-2432S028R board.</p>
+<div class="cta"><a class="btn" href="https://github.com/datphanhuu99/cyd-tools"><svg width="19" height="19" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg> View on GitHub</a><a class="btn ghost" href="#install">Get started</a></div>
+<div class="bar"><code>git clone https://github.com/datphanhuu99/cyd-tools</code><button class="copy" type="button" data-copy="git clone https://github.com/datphanhuu99/cyd-tools">Copy</button></div>
+<ul class="tags"><li>ESP32</li><li>ESP-IDF</li><li>LVGL</li><li>CAN</li></ul>
 </div>
+<div class="visual"><div class="stage"><div class="board"><div class="scr"><div class="t"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h18M3 16h18M7 4v16M17 4v16"/></svg>comm<small>UART / CAN / I2C</small></div><div class="t"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l18-8-8 18-2-8z"/></svg>nav<small>BLE map</small></div><div class="t"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-6"/></svg>sysmon<small>CPU, RAM, GPU</small></div><div class="t"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M10 7v3M13 7v3"/></svg>launcher<small>SD card</small></div></div></div></div></div>
+</div>
+<section class="block" id="features"><div class="wrap">
+<div class="sh"><span class="k">Features</span><h2>What it does</h2></div>
+<ul class="grid"><li class="card"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M10 7v3M13 7v3"/></svg></div><h3>SD-card launcher</h3><p>A factory app that picks a tool from the SD card and flashes it to ota_0, skipping reflash when the SHA256 matches.</p></li><li class="card"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h18M3 16h18M7 4v16M17 4v16"/></svg></div><h3>comm tool</h3><p>UART, CAN (TWAI) and I2C scan, usable as a PC bridge / slcan.</p></li><li class="card"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l18-8-8 18-2-8z"/></svg></div><h3>nav tool</h3><p>BLE navigation screen with a heading-up map from the phone.</p></li><li class="card"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-6"/></svg></div><h3>sysmon tool</h3><p>Linux system stats (CPU, temperature, RAM, GPU, network, disk) over USB, fed by scripts/sysmon-host.py.</p></li><li class="card"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></svg></div><h3>Layered components</h3><p>cyd_bsp, cyd_sys, cyd_ui (LVGL 8.3), cyd_fwstore and cyd_link with one-way dependencies.</p></li><li class="card"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 8l-5 4 5 4M16 8l5 4-5 4M14 5l-4 14"/></svg></div><h3>Write your own tool</h3><p>Copy tools/comm and call cyd_init() to get NVS, SD, config, log, display and touch.</p></li></ul>
+</div></section>
+<section class="block" id="install"><div class="wrap">
+<div class="sh"><span class="k">Get started</span><h2>Get started</h2><p>An ESP-IDF project with a launcher and three tools.</p></div>
+<div class="term"><div class="tb"><i></i><i></i><i></i><span style="margin-left:auto"></span><button class="copy" type="button" data-copy="#">Copy</button></div><pre>git clone https://github.com/datphanhuu99/cyd-tools
+<span class="c"># ESP-IDF project: see README.md for build steps per tool</span>
+<span class="c"># launcher/, tools/comm, tools/nav, tools/sysmon</span></pre></div>
+
+</div></section>
+<section class="final"><div class="wrap"><h2>Take a look at the source</h2><p>Open source on GitHub. Issues and ideas are welcome.</p><div class="cta"><a class="btn" href="https://github.com/datphanhuu99/cyd-tools"><svg width="19" height="19" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg> github.com/datphanhuu99/cyd-tools</a></div></div></section>
+</main>
+<footer><div class="wrap"><span>Open source by <a href="https://datphanhuu99.github.io/portfolio/">Phan Huu Dat</a></span><span><a href="https://datphanhuu99.github.io/portfolio/#open-source">More projects</a> · <a href="https://github.com/datphanhuu99/cyd-tools">GitHub</a></span></div></footer>
+<script src="site.js"></script>
 </body>
 </html>
