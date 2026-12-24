@@ -128,6 +128,10 @@ class Stats:
             if mu and mt:
                 g["mem"] = [int(mu) >> 20, int(mt) >> 20]
             return g or None
+        for card in sorted(glob.glob("/sys/class/drm/card*/gt_cur_freq_mhz")):  # Intel iGPU: % = xung hiện tại / tối đa
+            cur, mx = read(card), read(card.replace("gt_cur", "gt_RP0"))
+            if cur and mx and int(mx):
+                return {"util": round(int(cur) * 100 / int(mx))}
         return None
 
     def sample(self):
