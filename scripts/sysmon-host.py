@@ -156,6 +156,22 @@ class Stats:
         la = read("/proc/loadavg")
         if la:
             d["load"] = [float(x) for x in la.split()[:3]]
+        fans = []
+        for f in sorted(glob.glob("/sys/class/hwmon/hwmon*/fan*_input")):
+            v = read(f)
+            if v and v.isdigit():
+                fans.append(int(v))
+        for line in read("/proc/acpi/ibm/fan", "").splitlines():  # ThinkPad
+            if line.startswith("speed:"):
+                fans.append(int(line.split()[1]))
+        if fans:
+            d["fans"] = fans[:4]
+        try:
+            vfs = os.statvfs("/")
+            tot = vfs.f_blocks * vfs.f_frsize
+            d["fs"] = [round((tot - vfs.f_bfree * vfs.f_frsize) / 2**30, 1), round(tot / 2**30, 1)]
+        except OSError:
+            pass
         up = read("/proc/uptime")
         if up:
             d["up"] = int(float(up.split()[0]))

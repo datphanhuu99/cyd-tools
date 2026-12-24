@@ -33,6 +33,8 @@ typedef struct {
     float disk[2], net[2], load[3];
     char host[32];
     long up;
+    int nfans;
+    float fans[4], fs[2]; /* rpm; GB used,total */
 } sys_t;
 
 static char s_pending[CYD_LINK_LINE_MAX];
@@ -91,6 +93,8 @@ static bool parse(const char *js, sys_t *d)
     const cJSON *h = cJSON_GetObjectItem(r, "host");
     if (cJSON_IsString(h)) strlcpy(d->host, h->valuestring, sizeof d->host);
     d->up = (long)num(cJSON_GetObjectItem(r, "up"), -1);
+    d->nfans = num_arr(cJSON_GetObjectItem(r, "fans"), d->fans, 4);
+    num_arr(cJSON_GetObjectItem(r, "fs"), d->fs, 2);
     cJSON_Delete(r);
     return true;
 }
@@ -98,7 +102,7 @@ static bool parse(const char *js, sys_t *d)
 /* ---- giao diện ---- */
 static lv_obj_t *pg[2], *l_host, *l_load, *wait_box;
 static lv_obj_t *arc_cpu, *arc_tmp, *l_cpu, *l_tmp;
-static lv_obj_t *l_ram, *bar_ram, *l_swap, *l_gpu, *l_net, *l_disk;
+static lv_obj_t *l_extra, *l_ram, *bar_ram, *l_swap, *l_gpu, *l_net, *l_disk;
 static lv_obj_t *chart;
 static lv_chart_series_t *ser_cpu, *ser_tmp;
 static lv_obj_t *core_bar[MAX_CORES], *core_lbl[MAX_CORES], *l_cores_title;
@@ -223,6 +227,9 @@ static void build_ui(void)
     lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
     l_cores_title = label(p, &lv_font_montserrat_14, 4, 0);
     lv_label_set_text(l_cores_title, "Per-core (tap to go back)");
+    l_extra = label(p, &lv_font_montserrat_14, 4, 186);
+    lv_obj_set_width(l_extra, 312);
+    lv_label_set_long_mode(l_extra, LV_LABEL_LONG_CLIP);
 
     wait_box = lv_label_create(scr);
     lv_obj_set_style_text_font(wait_box, &lv_font_montserrat_20, 0);
@@ -249,7 +256,7 @@ static void cores_layout(int n)
     int w = 312 / n, bw = w > 4 ? w - 3 : w;
     for (int i = 0; i < n; i++) {
         lv_obj_t *b = core_bar[i] = lv_bar_create(pg[1]);
-        lv_obj_set_size(b, bw, 160);
+        lv_obj_set_size(b, bw, 144);
         lv_obj_set_pos(b, 4 + i * w, 20);
         lv_bar_set_range(b, 0, 100);
         lv_obj_set_style_radius(b, 2, LV_PART_MAIN);
@@ -260,7 +267,7 @@ static void cores_layout(int n)
         lv_obj_set_style_text_font(l, &lv_font_montserrat_12, 0);
         lv_obj_set_width(l, w);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_pos(l, 4 + i * w - 1, 184);
+        lv_obj_set_pos(l, 4 + i * w - 1, 167);
         lv_label_set_text(l, "");
         if (n > 16 && (i & 1)) lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN); /* hẹp quá: nhãn xen kẽ */
     }
@@ -322,6 +329,18 @@ static void ui_update(const sys_t *d)
     lv_chart_set_next_value(chart, ser_cpu, isnan(d->cpu) ? LV_CHART_POINT_NONE : (lv_coord_t)lroundf(d->cpu));
     lv_chart_set_next_value(chart, ser_tmp, isnan(d->temp) ? LV_CHART_POINT_NONE : (lv_coord_t)lroundf(d->temp));
 
+    {
+        char e[96] = "";
+        int k = 0;
+        if (d->fs[1] > 0) k += snprintf(e + k, sizeof e - k, "Disk / %.0f/%.0fG  ", d->fs[0], d->fs[1]);
+        if (d->has_gpu && d->gpu_mem[1] > 0 && k < (int)sizeof e)
+            k += snprintf(e + k, sizeof e - k, "VRAM %.1f/%.0fG  ", d->gpu_mem[0] / 1024, d->gpu_mem[1] / 1024);
+        if (d->nfans && k < (int)sizeof e) {
+            k += snprintf(e + k, sizeof e - k, "Fan");
+            for (int i = 0; i < d->nfans && k < (int)sizeof e; i++) k += snprintf(e + k, sizeof e - k, " %.0f", d->fans[i]);
+        }
+        lv_label_set_text(l_extra, e);
+    }
     if (d->ncores != s_ncores_ui) cores_layout(d->ncores);
     for (int i = 0; i < d->ncores; i++) {
         lv_bar_set_value(core_bar[i], (int)lroundf(d->cores[i]), LV_ANIM_OFF);

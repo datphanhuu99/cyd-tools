@@ -57,3 +57,12 @@ WantedBy=default.target
 ```
 `systemctl --user daemon-reload && systemctl --user enable --now cyd-sysmon` (user phải thuộc nhóm `dialout`).
 Script tự nối lại khi rút cáp; nếu cổng biến mất hẳn, systemd khởi động lại sau 5 s.
+
+## Trường thêm (v1.1)
+| `fans` | mảng số | tốc độ quạt, rpm (hwmon `fan*_input`, ThinkPad `/proc/acpi/ibm/fan`), tối đa 4 |
+| `fs` | [used, total] | dung lượng ổ `/`, GB |
+Hiện ở trang 2 (chạm màn hình), cùng VRAM GPU.
+
+## Tự chạy khi cắm (khuyên dùng)
+`scripts/install-sysmon.sh` cài một lần (cần sudo): udev rule cho CH340 1a86:7523 + `cyd-sysmon@.service`
+(systemd --user). Cắm CYD → service tự bật; rút → tự dừng. Gỡ: `--remove`.
