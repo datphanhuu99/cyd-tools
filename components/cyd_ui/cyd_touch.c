@@ -18,6 +18,7 @@ static volatile bool s_calibrating;
 
 static int map_clamp(int v, int a, int b, int out)
 {
+    if (b == a) return out / 2; /* config.json sai (min == max): tránh chia cho 0 */
     int r = (v - a) * out / (b - a);
     return r < 0 ? 0 : (r >= out ? out - 1 : r);
 }
