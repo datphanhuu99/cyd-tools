@@ -271,7 +271,7 @@ class Link:
             self.write(b"\nCYDPING\n")
             r = self.wait(["PONG"], 0.5)
             if r:
-                return r[5:].strip()
+                return r[5:].split("\x1b")[0].strip()  # log ESP có thể dính cuối dòng
         return None
 
     def put(self, path, name):
@@ -334,6 +334,7 @@ def ensure_sysmon(link, a):
 
 def stream(link, st, a):
     n = 0
+    start = time.monotonic()  # log khởi động còn sót ngay sau ping không phải reset mới
     while True:
         t0 = time.monotonic()
         line = "CYDSYS " + json.dumps(st.sample(), separators=(",", ":"))
@@ -347,8 +348,8 @@ def stream(link, st, a):
         ok = not check
         for rx in link.lines(max(0.05, a.interval - (time.monotonic() - t0))):
             if rx.startswith("PONG"):
-                ok = rx == "PONG sysmon"
-            elif rx == "CYDL READY" or rx.startswith("rst:"):
+                ok = rx[5:].split("\x1b")[0].strip() == "sysmon"
+            elif (rx == "CYDL READY" or rx.startswith("rst:")) and time.monotonic() - start > 3:
                 print("Board vừa khởi động lại")
                 return
             elif a.verbose:
