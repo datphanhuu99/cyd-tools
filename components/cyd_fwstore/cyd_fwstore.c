@@ -208,7 +208,13 @@ esp_err_t cyd_fw_flash(const char *name, cyd_fw_progress_cb progress, void *ctx)
         xQueueSend(r.q_free, &b, 0);
     }
     ulTaskNotifyTake(pdTRUE, 0);
-    xTaskCreate(reader_task, "fwrd", 3072, &r, uxTaskPriorityGet(NULL), NULL);
+    if (xTaskCreate(reader_task, "fwrd", 3072, &r, uxTaskPriorityGet(NULL), NULL) != pdPASS) {
+        close(r.fd);
+        free(mem);
+        vQueueDelete(r.q_free);
+        vQueueDelete(r.q_full);
+        return ESP_ERR_NO_MEM; /* không có reader thì vòng nhận phía dưới chờ vô hạn */
+    }
 
     cyd_log_printf("flash %s (%ld B)", path, (long)st.st_size);
     int64_t t0 = esp_timer_get_time(), t_begin = 0, t_wait = 0;
