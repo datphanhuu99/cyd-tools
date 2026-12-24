@@ -42,6 +42,14 @@ static void status(const char *fmt, const char *arg)
 
 /* Nhận file. "A" được gửi ngay khi đủ khối, rồi mới ghi SD + CRC: PC gửi khối kế tiếp
  * (nằm trong buffer RX của UART) trong lúc ghi thẻ. Lỗi ghi báo bằng ERR ở chỗ PC chờ A/DONE. */
+/* Lỗi giữa chừng: bỏ phần dữ liệu nhị phân PC còn gửi, không thì bị parse thành lệnh.
+ * Dừng khi RX im lặng 300 ms. */
+static void drain_rx(void)
+{
+    uint8_t tmp[64];
+    while (uart_read_bytes(PCU, tmp, sizeof tmp, pdMS_TO_TICKS(300)) > 0) {}
+}
+
 static void do_put(const char *name, long size, uint32_t crc_want)
 {
     cyd_fw_rx_t *rx;
@@ -58,8 +66,9 @@ static void do_put(const char *name, long size, uint32_t crc_want)
         while (got < want) {
             int n = uart_read_bytes(PCU, s_buf + got, want - got, pdMS_TO_TICKS(3000));
             if (n <= 0) {
-                say("ERR timeout");
                 cyd_fw_rx_abort(rx);
+                drain_rx();
+                say("ERR timeout");
                 return;
             }
             got += n;
@@ -67,8 +76,9 @@ static void do_put(const char *name, long size, uint32_t crc_want)
         left -= got;
         say("A");
         if (cyd_fw_rx_write(rx, s_buf, got) != ESP_OK) {
-            say("ERR write");
             cyd_fw_rx_abort(rx);
+            drain_rx();
+            say("ERR write");
             return;
         }
     }
