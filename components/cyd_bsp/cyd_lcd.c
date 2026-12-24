@@ -2,6 +2,7 @@
 #include "cyd_bsp.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
+#include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -70,6 +71,13 @@ void cyd_lcd_init(int madctl, bool invert)
     uint8_t mad = (uint8_t)madctl;
     lcd_cmd(0x36, &mad, 1);
     lcd_cmd(invert ? 0x21 : 0x20, NULL, 0);
+    /* GRAM sau reset là rác/trắng: tô đen trước DISPON + đèn nền để khởi động không chớp. */
+    enum { ROWS = 10 };
+    uint16_t *z = heap_caps_calloc(CYD_HRES * ROWS, 2, MALLOC_CAP_DMA);
+    if (z) {
+        for (int y = 0; y < CYD_VRES; y += ROWS) cyd_lcd_draw(0, y, CYD_HRES - 1, y + ROWS - 1, z);
+        heap_caps_free(z);
+    }
     lcd_cmd(0x29, NULL, 0); /* DISPON */
     wait_since(t, 20);
     cyd_lcd_backlight(true);
