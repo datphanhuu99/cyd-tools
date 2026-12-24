@@ -66,6 +66,7 @@ void nav_ui_mark(uint32_t bits);
 /* nav_proto */
 void nav_proto_init(void);
 void nav_proto_packet(const uint8_t *p, int n); /* gọi từ task parser */
+void nav_proto_link_lost(void); /* BLE ngắt: xoá pos/maneuver cũ */
 /* Độ lệch (dm) để đổi điểm ở hệ anchor `from` sang hệ `to`. false nếu không biết anchor. */
 bool nav_anchor_offset(uint16_t from, uint16_t to, float *dx, float *dy);
 

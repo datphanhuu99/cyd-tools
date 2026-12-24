@@ -274,3 +274,13 @@ void nav_proto_packet(const uint8_t *p, int n)
         s_len = -1;
     }
 }
+
+/* BLE ngắt: bỏ vị trí/chỉ dẫn cũ để UI không hiện dữ liệu lỗi thời (bản đồ giữ lại) */
+void nav_proto_link_lost(void)
+{
+    cyd_lock(-1);
+    g_nav.pos_ok = false;
+    g_nav.man_ok = false;
+    cyd_unlock();
+    nav_ui_mark(NAV_DIRTY_POS | NAV_DIRTY_MAN);
+}

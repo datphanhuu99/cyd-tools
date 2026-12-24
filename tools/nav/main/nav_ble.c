@@ -51,7 +51,7 @@ void nav_send(uint8_t type, const uint8_t *body, int len)
 {
     if (s_conn == BLE_HS_CONN_HANDLE_NONE || !s_sub || len > 200) return;
     uint8_t b[208];
-    b[0] = s_tx_seq++;
+    b[0] = __atomic_fetch_add(&s_tx_seq, 1, __ATOMIC_RELAXED);
     b[1] = 3; /* gói đầu + cuối */
     b[2] = type;
     memcpy(b + 3, body, len);
@@ -120,6 +120,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
         ESP_LOGI(TAG, "disconnected (reason 0x%x)", ev->disconnect.reason);
         s_conn = BLE_HS_CONN_HANDLE_NONE;
         s_sub = false;
+        nav_proto_link_lost();
         advertise();
         break;
     case BLE_GAP_EVENT_ADV_COMPLETE:
