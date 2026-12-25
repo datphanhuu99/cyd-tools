@@ -41,7 +41,7 @@ def to_launcher(port):
 def open_port(port):
     s = serial.Serial()
     s.port, s.baudrate, s.timeout = port, 115200, 0.2
-    s.dtr = s.rts = False  # không kéo EN/IO0 (tránh reset/vào chế độ nạp)
+    s.dtr = s.rts = True  # cả hai cùng bật = mạch auto-reset không kéo EN/IO0; False lại làm board reset khi mở
     s.open()
     return s
 

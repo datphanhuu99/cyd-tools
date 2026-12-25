@@ -227,7 +227,7 @@ class Link:
     def open(self):
         s = serial.Serial()
         s.port, s.baudrate, s.timeout = self.port, 115200, 0.1
-        s.dtr = s.rts = False  # không kéo EN/IO0; CH340 vẫn có thể reset board lúc mở -> ping chờ boot
+        s.dtr = s.rts = True  # cả hai cùng bật: không reset board khi mở (False thì CH340 reset board mỗi lần mở)
         s.open()
         self.s, self.rx = s, bytearray()
 

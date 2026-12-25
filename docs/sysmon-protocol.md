@@ -1,7 +1,7 @@
 # Giao thức sysmon (PC → CYD qua USB-serial)
 
 Cổng: CH340 trên CYD ↔ UART0 ESP32, 115200 8N1 (có thể đổi bằng `CYDBAUD`, nhưng 115200 dư cho ~1 dòng/s).
-Mở cổng với DTR = RTS = False (không kéo EN/IO0). Board có thể vẫn reset khi mở: chờ `CYDPING` trả lời (≤ 15 s).
+Mở cổng với DTR = RTS = True (cả hai bật = mạch auto-reset không kéo EN/IO0; False làm board reset khi mở). Board có thể vẫn reset khi mở: chờ `CYDPING` trả lời (≤ 15 s).
 
 ## Nhận diện / điều khiển (của `cyd_link`, chung với launcher và `scripts/cyd-push.py`)
 | PC gửi | CYD trả |
