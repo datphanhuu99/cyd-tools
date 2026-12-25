@@ -37,7 +37,12 @@ lv_obj_t *cyd_launcher_button(lv_obj_t *parent)
 
 static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *a, lv_color_t *px)
 {
+    static bool lit;
     cyd_lcd_draw(a->x1, a->y1, a->x2, a->y2, px);
+    if (!lit && lv_disp_flush_is_last(drv)) { /* đèn nền chỉ bật khi khung đầu đã vẽ xong */
+        lit = true;
+        cyd_lcd_backlight(true);
+    }
     lv_disp_flush_ready(drv);
 }
 

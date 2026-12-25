@@ -80,7 +80,7 @@ void cyd_lcd_init(int madctl, bool invert)
     }
     lcd_cmd(0x29, NULL, 0); /* DISPON */
     wait_since(t, 20);
-    cyd_lcd_backlight(true);
+    /* đèn nền: cyd_ui bật sau khung LVGL đầu tiên (dùng bsp trần thì tự gọi cyd_lcd_backlight) */
 }
 
 void cyd_lcd_draw(int x1, int y1, int x2, int y2, const void *px)
