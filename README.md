@@ -14,6 +14,7 @@ một **launcher** (app factory) chọn tool từ thẻ SD, cùng các tool ch�
 | `tools/comm/` | UART / CAN (TWAI) / I2C scan → `comm.bin` |
 | `tools/nav/` | Màn dẫn đường BLE (bản đồ heading-up từ điện thoại) → `nav.bin` |
 | `tools/sysmon/` | Màn thông số máy Linux (CPU/nhiệt/RAM/GPU/mạng/đĩa) qua cáp USB, PC chạy `scripts/sysmon-host.py` → `sysmon.bin` |
+| `tools/pomo/` | Đồng hồ Pomodoro có mèo, báo nghỉ bằng nhạc, giờ NTP qua Wi-Fi → `pomo.bin` |
 | `partitions.csv` | Bảng phân vùng chung (mọi app dùng chung) |
 | `sd-example/` | Mẫu nội dung thẻ SD |
 
@@ -163,6 +164,19 @@ Không dùng chân ngoài. PC Linux chạy `scripts/sysmon-host.py`, mỗi giây
   mạng `/proc/net/dev` (bỏ lo/docker/veth/br-/virbr/tun/tap), đĩa `/proc/diskstats` (đĩa vật lý, bỏ loop/dm/md/zram);
   nhiệt CPU hwmon `coretemp` "Package id 0", `k10temp`/`zenpower` "Tctl"/"Tdie", không có thì `/sys/class/thermal`
   (`x86_pkg_temp`...); GPU `nvidia-smi` (lỗi driver → thử lại mỗi 60 s), hoặc `amdgpu` (`gpu_busy_percent`, `temp1_input`, VRAM).
+
+## Tool pomo — Pomodoro có mèo
+- Làm việc → nghỉ ngắn, sau `So vong` lần thì nghỉ dài. Hết giờ: mèo nhảy, LED nháy, phát nhạc tới khi bấm OK / chạm mèo
+  (tối đa 60 s; bật "Tu sang pha ke" thì tự chạy tiếp, tắt thì chờ). Bộ đếm dùng đồng hồ nội, không phụ thuộc Wi-Fi.
+- **Loa**: cắm loa nhỏ 4–8 Ω vào cổng **SPEAK** của board (IO26 = DAC2, qua I2S0). Không bật DAC1: IO25 là CLK cảm ứng.
+- **Nhạc**: 3 bài dựng sẵn, hoặc file WAV trong `/sd/pomo/*.wav` (PCM 8/16 bit, mono/stereo, 8–48 kHz, tên ≤ 31 ký tự, 12 file đầu).
+  Đổi từ mp3: `ffmpeg -i bai.mp3 -ac 1 -ar 22050 -c:a pcm_s16le bai.wav`.
+- **Wi-Fi** (⚙ → biểu tượng Wi-Fi): quét, chọn mạng 2.4 GHz, nhập mật khẩu. Chỉ bật Wi-Fi để lấy giờ rồi tắt; lấy lại mỗi 6 giờ,
+  lỗi thì thử lại sau 5 phút. Mật khẩu lưu dạng thường trong NVS.
+- Cài đặt lưu NVS `pomo`. Mặc định lần đầu lấy từ `config.json`:
+  `{"pomo": {"work": 25, "short": 5, "long": 15, "rounds": 4, "volume": 6, "tune": 0, "wav": "", "auto": 1,
+  "wifi_ssid": "", "wifi_pass": "", "tz": "<+07>-7", "ntp": "pool.ntp.org"}}` (`tz`, `ntp` luôn đọc từ file này).
+- `pomo.c` (bộ đếm) và `tune.c` (sinh nhạc, đọc WAV) không phụ thuộc ESP-IDF, biên dịch test được trên PC.
 
 ## Build
 Xem `AGENTS.md`.
