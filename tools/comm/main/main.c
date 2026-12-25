@@ -13,14 +13,20 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "can_mon.h"
 #include "cyd.h"
 #include "nvs.h"
 #include "driver/gpio.h"
 #include "driver/i2c.h"
 #include "driver/twai.h"
 #include "driver/uart.h"
+#include "esp_heap_caps.h"
 #include "esp_intr_alloc.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/ringbuf.h"
 #include "freertos/task.h"
@@ -45,6 +51,24 @@ static lv_obj_t *s_tv, *s_status, *s_kb;
 static lv_obj_t *s_uart_con, *s_uart_lbl, *s_uart_baud, *s_uart_rx35, *s_uart_in, *s_uart_crlf;
 static lv_obj_t *s_can_con, *s_can_lbl, *s_can_rate, *s_can_id, *s_can_mask, *s_can_listen, *s_can_in;
 static lv_obj_t *s_i2c_lbl;
+static bool s_can_table = true; /* true: bảng theo ID, false: LOG chạy dòng */
+static char s_can_buf[(CAN_MON_IDS + 1) * 40 + CAN_MON_LINE];
+static volatile TickType_t s_status_at; /* lần cuối set_status: giữ thông báo 3 s rồi mới hiện thống kê */
+/* task nhận CAN cập nhật, UI đọc */
+static volatile uint32_t s_can_lost, s_can_err, s_pc_lost;
+static volatile bool s_can_busoff;
+static int s_can_kbps;
+static volatile bool s_rec; /* đang ghi CAN ra SD */
+static lv_obj_t *s_rec_btn, *s_can_go, *s_can_view, *s_can_panel, *s_uart_panel;
+
+/* Cấu hình người dùng: lưu NVS (tự nạp lại sau khởi động), xuất được ra SD */
+typedef struct {
+    uint8_t ver, can_rate, can_listen, can_table; /* can_rate/uart_baud: vị trí trong dropdown, 0 = Auto */
+    uint8_t uart_baud, uart_rx35, uart_crlf;
+    char can_id[9], can_mask[9];
+} cfg_t;
+#define CFG_VER 1
+static cfg_t s_cfg; /* bản đã lưu */
 static volatile bool s_pc; /* đang chuyển tiếp về PC */
 static int s_pc_baud = 115200;
 static volatile bool s_pc_flush;
@@ -78,6 +102,7 @@ static void set_status(const char *fmt, ...)
     va_end(ap);
     if (cyd_lock(500)) {
         lv_label_set_text(s_status, buf);
+        s_status_at = xTaskGetTickCount();
         cyd_unlock();
     }
     cyd_log_printf("# %s", buf);
@@ -100,23 +125,97 @@ static void con_clear(void)
     cyd_unlock();
 }
 
+static void con_append(const char *p, size_t n)
+{
+    if (s_con_len + n > CON_MAX) { /* cắt bớt phần đầu */
+        size_t drop = s_con_len + n - CON_MAX + 500;
+        if (drop > s_con_len) drop = s_con_len;
+        memmove(s_con, s_con + drop, s_con_len - drop);
+        s_con_len -= drop;
+    }
+    memcpy(s_con + s_con_len, p, n);
+    s_con_len += n;
+    s_con[s_con_len] = 0;
+}
+
+/* Vẽ CAN theo nhịp cố định, không phụ thuộc số frame/s trên bus. Trả về true nếu s_con đổi. */
+static bool can_view(void)
+{
+    static TickType_t t_view, t_stat;
+    static uint32_t seen, last_total;
+    TickType_t now = xTaskGetTickCount();
+    bool changed = false;
+    uint32_t dt = pdTICKS_TO_MS(now - t_view);
+    if (s_can_table && dt >= 500) {
+        t_view = now;
+        can_mon_table(s_can_buf, sizeof s_can_buf, dt);
+        lv_label_set_text_static(s_can_lbl, s_can_buf);
+    } else if (!s_can_table && dt >= 200) {
+        t_view = now;
+        can_rec_t r[CAN_MON_RECENT];
+        uint32_t skipped;
+        size_t n = can_mon_recent(r, &seen, &skipped);
+        char line[CAN_MON_LINE];
+        size_t i = 0;
+        if (skipped) { /* chỉ hiện 8 frame cuối để dòng "+N" còn nằm trong màn */
+            i = n - 8;
+            con_append(line, snprintf(line, sizeof line, "... +%u frame\n", (unsigned)(skipped + i)));
+        }
+        for (; i < n; i++) {
+            size_t l = can_fmt_row(line, &r[i]);
+            line[l++] = '\n';
+            con_append(line, l);
+        }
+        changed = n > 0;
+    }
+    dt = pdTICKS_TO_MS(now - t_stat);
+    if (dt >= 1000) {
+        t_stat = now;
+        uint32_t total = can_mon_total(), fps = total >= last_total ? (uint64_t)(total - last_total) * 1000 / dt : 0;
+        last_total = total;
+        if (pdTICKS_TO_MS(now - s_status_at) >= 3000) {
+            char b[96];
+            int o = snprintf(b, sizeof b, "%dk %u/s mat %u loi %u", s_can_kbps, (unsigned)fps, (unsigned)s_can_lost,
+                             (unsigned)s_can_err);
+            if (s_can_busoff) o += snprintf(b + o, sizeof b - o, " BUS-OFF");
+            if (can_mon_ring_lost()) o += snprintf(b + o, sizeof b - o, " SD-%u", (unsigned)can_mon_ring_lost());
+            if (s_pc_lost) snprintf(b + o, sizeof b - o, " PC-%u", (unsigned)s_pc_lost);
+            if (strcmp(b, lv_label_get_text(s_status))) lv_label_set_text(s_status, b);
+        }
+    }
+    return changed;
+}
+
+/* Nút Go/Stop và REC theo trạng thái thật (PC, thẻ lỗi... cũng đổi được) */
+static void can_buttons(void)
+{
+    static int go = -1, rec = -1;
+    if (go != (s_mode == MODE_CAN)) {
+        go = s_mode == MODE_CAN;
+        lv_label_set_text(lv_obj_get_child(s_can_go, 0), go ? "Stop" : "Go");
+    }
+    if (rec != s_rec) {
+        rec = s_rec;
+        lv_obj_set_style_bg_color(s_rec_btn, lv_palette_main(rec ? LV_PALETTE_RED : LV_PALETTE_GREY), 0);
+    }
+}
+
 static void con_timer(lv_timer_t *t)
 {
+    can_buttons();
     size_t n;
     bool changed = false;
     char *p;
-    while ((p = xRingbufferReceiveUpTo(s_rb, &n, 0, 512)) != NULL) {
-        if (s_con_len + n > CON_MAX) { /* cắt bớt phần đầu */
-            size_t drop = s_con_len + n - CON_MAX + 500;
-            if (drop > s_con_len) drop = s_con_len;
-            memmove(s_con, s_con + drop, s_con_len - drop);
-            s_con_len -= drop;
-        }
-        memcpy(s_con + s_con_len, p, n);
-        s_con_len += n;
-        s_con[s_con_len] = 0;
+    /* Giới hạn số khối mỗi lần: đang giữ khoá LVGL, nguồn dữ liệu nhanh hơn thì vòng lặp
+     * không bao giờ hết -> treo màn hình. Phần dư bị bỏ ở con_out (vẫn có trong log SD). */
+    for (int i = 0; i < 4 && (p = xRingbufferReceiveUpTo(s_rb, &n, 0, 512)) != NULL; i++) {
+        con_append(p, n);
         vRingbufferReturnItem(s_rb, p);
         changed = true;
+    }
+    if (s_mode == MODE_CAN) {
+        changed |= can_view();
+        if (s_can_table) return; /* label đang hiện bảng, giữ vị trí cuộn */
     }
     if (changed) {
         lv_obj_t *l = active_label();
@@ -126,16 +225,14 @@ static void con_timer(lv_timer_t *t)
 }
 
 /* ---------- dừng mọi driver, trả chân về GPIO ---------- */
-static TaskHandle_t s_rx_task;
+static volatile bool s_rx_alive; /* task rx đang chạy, tự xoá cờ khi thoát */
 
 static void stop_all(void)
 {
     mode_t_ m = s_mode;
     s_mode = MODE_NONE;
-    if (s_rx_task) {
-        vTaskDelay(pdMS_TO_TICKS(150)); /* task rx tự thoát khi s_mode đổi */
-        s_rx_task = NULL;
-    }
+    /* task rx tự thoát khi s_mode đổi; phải chờ xong mới gỡ driver nó đang dùng */
+    while (s_rx_alive) vTaskDelay(pdMS_TO_TICKS(5));
     if (m == MODE_UART) uart_driver_delete(UARTN);
     if (m == MODE_CAN) {
         twai_stop();
@@ -152,17 +249,17 @@ static void pc_write(const void *d, size_t n)
     if (s_pc) uart_write_bytes(PCU, d, n);
 }
 
-/* frame -> slcan: tIIILDD.. / TIIIIIIIILDD.. / rIIIL / RIIIIIIIIL + CR */
-static void slcan_frame(const twai_message_t *m)
+/* Không chặn task nhận CAN: USB không kịp thì bỏ frame và đếm */
+static void slcan_frame(const can_rec_t *r)
 {
     if (!s_pc) return;
-    char b[40];
-    int o = m->extd ? sprintf(b, "%c%08X%d", m->rtr ? 'R' : 'T', (unsigned)m->identifier, m->data_length_code)
-                    : sprintf(b, "%c%03X%d", m->rtr ? 'r' : 't', (unsigned)m->identifier, m->data_length_code);
-    if (!m->rtr)
-        for (int i = 0; i < m->data_length_code && i < 8; i++) o += sprintf(b + o, "%02X", m->data[i]);
-    b[o++] = '\r';
-    pc_write(b, o);
+    char b[CAN_MON_LINE];
+    size_t n = can_fmt_slcan(b, r), room = 0;
+    if (uart_get_tx_buffer_free_size(PCU, &room) != ESP_OK || room < n + 32) {
+        s_pc_lost++;
+        return;
+    }
+    pc_write(b, n);
 }
 
 /* ---------- UART ---------- */
@@ -205,6 +302,7 @@ static void uart_rx_task(void *arg)
         out[o] = 0;
         if (o) con_out("%s", out);
     }
+    s_rx_alive = false;
     vTaskDelete(NULL);
 }
 
@@ -259,7 +357,8 @@ static void uart_worker(void *arg)
         }
     }
     set_status("UART %d 8N1  TX=IO22 RX=IO%d", baud, uart_rx_pin());
-    xTaskCreate(uart_rx_task, "urx", 3072, NULL, 6, &s_rx_task);
+    s_rx_alive = true;
+    if (xTaskCreate(uart_rx_task, "urx", 3072, NULL, 6, NULL) != pdPASS) s_rx_alive = false;
 out:
     s_worker_busy = false;
     vTaskDelete(NULL);
@@ -301,9 +400,9 @@ static esp_err_t can_start(int kbps, bool listen, uint32_t id, uint32_t mask)
 {
     twai_general_config_t g =
         TWAI_GENERAL_CONFIG_DEFAULT(PIN_A, PIN_B, listen ? TWAI_MODE_LISTEN_ONLY : TWAI_MODE_NORMAL);
-    g.rx_queue_len = 32;
+    g.rx_queue_len = 512; /* 1 Mbit/s ~ 8-9 frame/ms -> ~60 ms */
     /* ngắt mức 1 đã hết (UART0/1, SPI màn + SD, timer...) -> cho phép mức 1-3 */
-    g.intr_flags = ESP_INTR_FLAG_LOWMED;
+    g.intr_flags = ESP_INTR_FLAG_LOWMED | ESP_INTR_FLAG_IRAM;
     twai_timing_config_t t = can_timing(kbps);
     twai_filter_config_t f = TWAI_FILTER_CONFIG_ACCEPT_ALL();
     if (mask) { /* bộ lọc đơn: bit mask = 1 -> phải khớp */
@@ -321,28 +420,120 @@ static esp_err_t can_start(int kbps, bool listen, uint32_t id, uint32_t mask)
     return e;
 }
 
-static void can_print(const twai_message_t *m, const char *dir)
+static void can_print_tx(const twai_message_t *m)
 {
-    char line[96];
-    int o = snprintf(line, sizeof line, "%s %s%0*X [%d]", dir, m->extd ? "x" : "", m->extd ? 8 : 3,
-                     (unsigned)m->identifier, m->data_length_code);
-    if (m->rtr) o += snprintf(line + o, sizeof line - o, " RTR");
-    else
-        for (int i = 0; i < m->data_length_code && i < 8; i++)
-            o += snprintf(line + o, sizeof line - o, " %02X", m->data[i]);
-    con_out("%s\n", line);
+    can_rec_t r = {.id = m->identifier, .extd = m->extd, .rtr = m->rtr, .dlc = m->data_length_code};
+    memcpy(r.data, m->data, sizeof r.data);
+    char line[CAN_MON_LINE];
+    can_fmt_row(line, &r);
+    con_out("> %s\n", line);
 }
 
+/* Đường nhận: chỉ lấy khỏi driver, đếm, đưa vào đệm. Không printf/SD/LVGL ở đây. */
 static void can_rx_task(void *arg)
 {
     twai_message_t m;
+    int64_t t_stat = 0;
     while (s_mode == MODE_CAN) {
-        if (twai_receive(&m, pdMS_TO_TICKS(50)) == ESP_OK) {
-            can_print(&m, "RX");
-            slcan_frame(&m);
+        bool ok = twai_receive(&m, pdMS_TO_TICKS(50)) == ESP_OK;
+        int64_t now = esp_timer_get_time();
+        if (ok) {
+            can_rec_t r = {.us = now, .id = m.identifier, .extd = m.extd, .rtr = m.rtr, .dlc = m.data_length_code};
+            memcpy(r.data, m.data, sizeof r.data);
+            can_mon_push(&r);
+            slcan_frame(&r);
+        }
+        if (now - t_stat > 250000) {
+            twai_status_info_t st;
+            t_stat = now;
+            if (twai_get_status_info(&st) == ESP_OK) {
+                s_can_lost = st.rx_missed_count + st.rx_overrun_count;
+                s_can_err = st.bus_error_count;
+                s_can_busoff = st.state == TWAI_STATE_BUS_OFF;
+            }
         }
     }
+    s_rx_alive = false;
     vTaskDelete(NULL);
+}
+
+static FILE *rec_open(char *path, size_t size)
+{
+    static const char dir[] = CYD_SD_MOUNT "/comm/can";
+    if (!cyd_sd_mounted()) return NULL;
+    mkdir(CYD_SD_MOUNT "/comm", 0775);
+    mkdir(dir, 0775);
+    int max = 0;
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        int n = atoi(e->d_name);
+        if (n > max) max = n;
+    }
+    if (d) closedir(d);
+    snprintf(path, size, "%s/%04d.log", dir, max + 1);
+    FILE *f = fopen(path, "w");
+    if (f) setvbuf(f, NULL, _IOFBF, 4096);
+    return f;
+}
+
+/* Lấy frame khỏi ring; bật REC thì ghi SD theo khối. Ưu tiên thấp: thẻ chậm chỉ làm đầy ring
+ * (đếm "SD-n"), không chặn việc nhận. */
+static void can_log_task(void *arg)
+{
+    static can_rec_t r[64];
+    static char buf[64 * CAN_MON_LINE];
+    char path[40];
+    FILE *f = NULL;
+    TickType_t t_sync = 0;
+    for (;;) {
+        if (s_rec && !f && s_mode == MODE_CAN) {
+            f = rec_open(path, sizeof path);
+            if (!f) s_rec = false;
+            set_status(f ? "REC %s" : "REC loi: khong ghi duoc the SD", path);
+            t_sync = xTaskGetTickCount();
+        }
+        size_t n = can_mon_pop(r, 64), o = 0;
+        if (f) {
+            for (size_t i = 0; i < n; i++) o += can_fmt_dump(buf + o, &r[i]);
+            bool ok = fwrite(buf, 1, o, f) == o;
+            if (ok && xTaskGetTickCount() - t_sync >= pdMS_TO_TICKS(2000)) {
+                ok = fflush(f) == 0 && fsync(fileno(f)) == 0;
+                t_sync = xTaskGetTickCount();
+            }
+            if (!ok || !s_rec) {
+                s_rec = false;
+                if (fclose(f) != 0) ok = false;
+                f = NULL;
+                set_status(ok ? "Da luu %s" : "REC loi ghi (the day?) %s", path);
+            }
+        }
+        vTaskDelay(n == 64 ? 1 : pdMS_TO_TICKS(20)); /* luôn nhường idle (watchdog) */
+    }
+}
+
+/* Gọi sau can_start() thành công, khi không còn task rx nào */
+static bool can_run(int kbps)
+{
+    static bool log_started;
+    if (!log_started) {
+        /* 2048 frame ~ 240 ms ở 1 Mbit/s (48 KB); ít RAM thì giảm một nửa */
+        size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+        if (can_mon_init(big > 90 * 1024 ? 2048 : 1024))
+            log_started = xTaskCreatePinnedToCore(can_log_task, "clog", 4096, NULL, 3, NULL, 0) == pdPASS;
+        cyd_log_printf("can: khoi lon nhat %u, heap con %u", (unsigned)big, (unsigned)esp_get_free_heap_size());
+    }
+    can_mon_reset();
+    s_can_lost = s_can_err = s_pc_lost = 0;
+    s_can_busoff = false;
+    s_can_kbps = kbps;
+    s_mode = MODE_CAN;
+    s_rx_alive = true;
+    /* core 0; LVGL ở core 1 */
+    if (xTaskCreatePinnedToCore(can_rx_task, "crx", 3072, NULL, 10, NULL, 0) == pdPASS) return true;
+    s_rx_alive = false;
+    stop_all();
+    return false;
 }
 
 /* Dò bitrate: nghe (listen-only, không ACK/không phá bus) ở từng tốc độ,
@@ -395,10 +586,12 @@ static void can_worker(void *arg)
         set_status("CAN loi: %s", esp_err_to_name(e));
         goto out;
     }
-    s_mode = MODE_CAN;
+    if (!can_run(kbps)) {
+        set_status("CAN loi: het RAM");
+        goto out;
+    }
     if (mask) set_status("CAN %dk%s filter %X/%X", kbps, listen ? " listen" : "", id, mask);
     else set_status("CAN %dk%s  TX=IO22 RX=IO27", kbps, listen ? " listen" : "");
-    xTaskCreate(can_rx_task, "crx", 3072, NULL, 6, &s_rx_task);
 out:
     s_worker_busy = false;
     vTaskDelete(NULL);
@@ -408,7 +601,8 @@ static void can_apply_cb(lv_event_t *e)
 {
     if (s_worker_busy) return;
     s_worker_busy = true;
-    xTaskCreate(can_worker, "cwk", 4096, (void *)(intptr_t)lv_dropdown_get_selected(s_can_rate), 5, NULL);
+    /* ngắt TWAI nằm ở core gọi driver_install -> core 0, tránh LVGL */
+    xTaskCreatePinnedToCore(can_worker, "cwk", 4096, (void *)(intptr_t)lv_dropdown_get_selected(s_can_rate), 5, NULL, 0);
 }
 
 /* Cú pháp kiểu cansend: 123#DEADBEEF, 1ABCDEF0#01 (ID > 3 ký tự = mở rộng), 123#R = RTR */
@@ -437,8 +631,172 @@ static void can_send_cb(lv_event_t *e)
             if (*h == '.' || *h == ' ') h++;
         }
     esp_err_t r = twai_transmit(&m, pdMS_TO_TICKS(100));
-    if (r == ESP_OK) can_print(&m, "TX");
+    if (r == ESP_OK) can_print_tx(&m);
     else set_status("TX loi: %s", esp_err_to_name(r));
+}
+
+/* ---------- cấu hình: widget <-> NVS <-> SD (gọi khi giữ khoá LVGL) ---------- */
+static void cfg_from_ui(cfg_t *c)
+{
+    memset(c, 0, sizeof *c); /* để so sánh memcmp được */
+    c->ver = CFG_VER;
+    c->can_rate = lv_dropdown_get_selected(s_can_rate);
+    c->can_listen = lv_obj_has_state(s_can_listen, LV_STATE_CHECKED);
+    c->can_table = s_can_table;
+    c->uart_baud = lv_dropdown_get_selected(s_uart_baud);
+    c->uart_rx35 = lv_obj_has_state(s_uart_rx35, LV_STATE_CHECKED);
+    c->uart_crlf = lv_obj_has_state(s_uart_crlf, LV_STATE_CHECKED);
+    strlcpy(c->can_id, lv_textarea_get_text(s_can_id), sizeof c->can_id);
+    strlcpy(c->can_mask, lv_textarea_get_text(s_can_mask), sizeof c->can_mask);
+}
+
+static void set_checked(lv_obj_t *o, bool on)
+{
+    if (on) lv_obj_add_state(o, LV_STATE_CHECKED);
+    else lv_obj_clear_state(o, LV_STATE_CHECKED);
+}
+
+static void cfg_to_ui(const cfg_t *c)
+{
+    lv_dropdown_set_selected(s_can_rate, c->can_rate);
+    set_checked(s_can_listen, c->can_listen);
+    s_can_table = c->can_table;
+    lv_label_set_text(lv_obj_get_child(s_can_view, 0), s_can_table ? "LOG" : "ID");
+    lv_dropdown_set_selected(s_uart_baud, c->uart_baud);
+    set_checked(s_uart_rx35, c->uart_rx35);
+    set_checked(s_uart_crlf, c->uart_crlf);
+    lv_textarea_set_text(s_can_id, c->can_id);
+    lv_textarea_set_text(s_can_mask, c->can_mask);
+}
+
+/* Lưu nếu có thay đổi. Trả về true nếu đã đổi so với bản lưu trước. */
+static bool cfg_save(void)
+{
+    cfg_t c;
+    cfg_from_ui(&c);
+    if (memcmp(&c, &s_cfg, sizeof c) == 0) return false;
+    s_cfg = c;
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("comm", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_set_blob(h, "cfg", &c, sizeof c);
+        if (e == ESP_OK) e = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (e != ESP_OK) set_status("Loi luu cau hinh: %s", esp_err_to_name(e));
+    return true;
+}
+
+static int index_of(const int *a, int n, int v, int def)
+{
+    for (int i = 0; i < n; i++)
+        if (a[i] == v) return i + 1;
+    return v == 0 ? 0 : def; /* 0 = Auto */
+}
+
+/* NVS; chưa lưu lần nào thì lấy mặc định từ /sd/config.json mục "comm" */
+static void cfg_load(void)
+{
+    cfg_t c;
+    size_t len = sizeof c;
+    nvs_handle_t h;
+    bool ok = false;
+    if (nvs_open("comm", NVS_READONLY, &h) == ESP_OK) {
+        ok = nvs_get_blob(h, "cfg", &c, &len) == ESP_OK && len == sizeof c && c.ver == CFG_VER && c.can_rate <= NRATE &&
+             c.uart_baud <= NBAUD;
+        nvs_close(h);
+    }
+    if (ok) {
+        c.can_id[8] = c.can_mask[8] = 0;
+    } else {
+        memset(&c, 0, sizeof c);
+        c.ver = CFG_VER;
+        c.can_rate = index_of(RATES, NRATE, cyd_cfg_int("can_kbps", 500), 6);
+        c.can_listen = cyd_cfg_int("can_listen", 1) != 0;
+        c.can_table = cyd_cfg_int("can_table", 1) != 0;
+        c.uart_baud = index_of(BAUDS, NBAUD, cyd_cfg_int("uart_baud", 115200), 5);
+        c.uart_rx35 = cyd_cfg_int("uart_rx35", 0) != 0;
+        c.uart_crlf = cyd_cfg_int("uart_crlf", 1) != 0;
+        strlcpy(c.can_id, cyd_cfg_str("can_id", ""), sizeof c.can_id);
+        strlcpy(c.can_mask, cyd_cfg_str("can_mask", ""), sizeof c.can_mask);
+    }
+    s_cfg = c;
+    cfg_to_ui(&c);
+}
+
+/* Xuất /sd/comm/config.json, cùng khoá với mục "comm" của /sd/config.json */
+static void cfg_export_cb(lv_event_t *e)
+{
+    static const char path[] = CYD_SD_MOUNT "/comm/config.json";
+    cfg_save();
+    mkdir(CYD_SD_MOUNT "/comm", 0775);
+    FILE *f = cyd_sd_mounted() ? fopen(path, "w") : NULL;
+    bool ok = f != NULL;
+    if (f) {
+        const cfg_t *c = &s_cfg;
+        ok = fprintf(f,
+                     "{\n  \"comm\": {\n    \"can_kbps\": %d,\n    \"can_listen\": %d,\n    \"can_id\": \"%s\",\n"
+                     "    \"can_mask\": \"%s\",\n    \"can_table\": %d,\n    \"uart_baud\": %d,\n    \"uart_rx35\": %d,\n"
+                     "    \"uart_crlf\": %d,\n    \"pc_baud\": %d\n  }\n}\n",
+                     c->can_rate ? RATES[c->can_rate - 1] : 0, c->can_listen, c->can_id, c->can_mask, c->can_table,
+                     c->uart_baud ? BAUDS[c->uart_baud - 1] : 0, c->uart_rx35, c->uart_crlf, s_pc_baud) > 0;
+        if (fclose(f) != 0) ok = false;
+    }
+    /* bảng cấu hình che thanh trạng thái -> báo ngay trên nút */
+    lv_label_set_text(lv_obj_get_child(lv_event_get_target(e), 0), ok ? LV_SYMBOL_OK " Da xuat" : "Loi the SD");
+    set_status(ok ? "Da xuat %s" : "Loi ghi %s", path);
+}
+
+static void panel_open_cb(lv_event_t *e)
+{
+    lv_obj_t *p = lv_event_get_user_data(e);
+    lv_obj_clear_flag(p, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(p);
+}
+
+/* Đóng = lưu; đang chạy mà cấu hình đổi thì chạy lại với cấu hình mới */
+static void panel_close_cb(lv_event_t *e)
+{
+    lv_obj_t *p = lv_event_get_user_data(e);
+    lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
+    if (!cfg_save()) return;
+    if (p == s_can_panel && s_mode == MODE_CAN) can_apply_cb(NULL);
+    if (p == s_uart_panel && s_mode == MODE_UART) uart_apply_cb(NULL);
+}
+
+static void uart_go_cb(lv_event_t *e)
+{
+    cfg_save();
+    uart_apply_cb(e);
+}
+
+static void can_go_cb(lv_event_t *e)
+{
+    if (s_worker_busy) return;
+    if (s_mode == MODE_CAN) {
+        stop_all();
+        s_rec = false;
+        set_status("CAN da dung");
+        return;
+    }
+    cfg_save();
+    can_apply_cb(e);
+}
+
+static void rec_cb(lv_event_t *e)
+{
+    s_rec = !s_rec;
+    if (s_rec && s_mode != MODE_CAN) set_status("REC: se ghi khi bam Go");
+}
+
+static void can_view_cb(lv_event_t *e)
+{
+    s_can_table = !s_can_table;
+    cfg_save();
+    lv_label_set_text(lv_obj_get_child(s_can_view, 0), s_can_table ? "LOG" : "ID");
+    s_can_buf[0] = 0;
+    lv_label_set_text_static(s_can_lbl, s_can_table ? s_can_buf : s_con);
 }
 
 static void pc_enable(bool on);
@@ -451,8 +809,7 @@ static bool pc_can_open(int kbps, bool listen)
     if (s_worker_busy) return false;
     stop_all();
     if (can_start(kbps, listen, 0, 0) != ESP_OK) return false;
-    s_mode = MODE_CAN;
-    xTaskCreate(can_rx_task, "crx", 3072, NULL, 6, &s_rx_task);
+    if (!can_run(kbps)) return false;
     if (cyd_lock(300)) {
         for (int i = 0; i < (int)NRATE; i++)
             if (RATES[i] == kbps) lv_dropdown_set_selected(s_can_rate, i + 1);
@@ -487,7 +844,7 @@ static bool slcan_tx(const char *l)
         }
     }
     if (twai_transmit(&m, pdMS_TO_TICKS(50)) != ESP_OK) return false;
-    can_print(&m, "TX");
+    can_print_tx(&m);
     return true;
 }
 
@@ -691,7 +1048,7 @@ static lv_obj_t *mk_btn(lv_obj_t *p, const char *txt, lv_event_cb_t cb)
     lv_obj_t *l = lv_label_create(b);
     lv_label_set_text(l, txt);
     lv_obj_center(l);
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     return b;
 }
 
@@ -736,11 +1093,54 @@ static void tab_setup(lv_obj_t *t)
     lv_obj_set_style_pad_row(t, 3, 0);
 }
 
+/* Bảng cấu hình ẩn, đè nửa trên màn; nửa dưới dành cho bàn phím. Trả về hàng đầu, *row2 = hàng hai */
+static lv_obj_t *mk_panel(lv_obj_t *scr, lv_obj_t **panel, lv_obj_t **row2)
+{
+    lv_obj_t *p = *panel = lv_obj_create(scr);
+    lv_obj_set_size(p, CYD_HRES, CYD_VRES - 122);
+    lv_obj_align(p, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_style_pad_all(p, 6, 0);
+    lv_obj_set_style_pad_row(p, 8, 0);
+    lv_obj_set_style_radius(p, 0, 0);
+    lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN);
+    lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t *r = mk_row(p);
+    *row2 = mk_row(p);
+    return r;
+}
+
+static void mk_panel_end(lv_obj_t *p, lv_obj_t *r2)
+{
+    lv_obj_t *b = mk_btn(p, LV_SYMBOL_OK, NULL);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_IGNORE_LAYOUT); /* luôn ở góc phải trên */
+    lv_obj_set_size(b, 48, 34);
+    lv_obj_align(b, LV_ALIGN_TOP_RIGHT, 0, 0);
+    lv_obj_add_event_cb(b, panel_close_cb, LV_EVENT_CLICKED, p);
+    mk_btn(r2, LV_SYMBOL_SAVE " Xuat SD", cfg_export_cb);
+}
+
+static lv_obj_t *mk_hex(lv_obj_t *p, const char *ph)
+{
+    lv_obj_t *ta = mk_ta(p, ph, 80);
+    lv_textarea_set_max_length(ta, 8);
+    lv_textarea_set_accepted_chars(ta, "0123456789abcdefABCDEF");
+    return ta;
+}
+
+static lv_obj_t *mk_gear(lv_obj_t *r, lv_obj_t *panel)
+{
+    lv_obj_t *b = mk_btn(r, LV_SYMBOL_SETTINGS, NULL);
+    lv_obj_set_width(b, 38);
+    lv_obj_add_event_cb(b, panel_open_cb, LV_EVENT_CLICKED, panel);
+    return b;
+}
+
 static void tab_changed_cb(lv_event_t *e)
 {
     /* đổi tab = nhả chân của chế độ cũ (chân IO22/IO27 dùng chung) */
     if (s_worker_busy) return;
     stop_all();
+    s_rec = false;
     con_clear();
     static const char *hint[] = {"CN1: TX=IO22 RX=IO27 (P3: IO35 nghe) - Start", "CN1: IO22->SN65 D, IO27<-SN65 R, 3V3 - Go",
                                  "CN1: SDA=IO27 SCL=IO22 3V3 - Scan"};
@@ -774,39 +1174,49 @@ static void build_ui(void)
     lv_obj_clear_flag(lv_tabview_get_content(s_tv), LV_OBJ_FLAG_SCROLLABLE); /* không vuốt đổi tab */
 
     /* UART */
-    lv_obj_t *t = lv_tabview_add_tab(s_tv, "UART");
-    tab_setup(t);
-    lv_obj_t *r = mk_row(t);
+    lv_obj_t *r2, *r = mk_panel(scr, &s_uart_panel, &r2);
     s_uart_baud = lv_dropdown_create(r);
     lv_dropdown_set_options(s_uart_baud, "Auto\n9600\n19200\n38400\n57600\n115200\n230400\n460800\n921600");
-    lv_dropdown_set_selected(s_uart_baud, 5);
-    lv_obj_set_width(s_uart_baud, 100);
+    lv_obj_set_width(s_uart_baud, 110);
     s_uart_rx35 = mk_check(r, "RX=IO35");
-    mk_btn(r, "Start", uart_apply_cb);
+    s_uart_crlf = mk_check(r2, "CRLF");
+    mk_panel_end(s_uart_panel, r2);
+
+    lv_obj_t *t = lv_tabview_add_tab(s_tv, "UART");
+    tab_setup(t);
     s_uart_lbl = mk_console(t, &s_uart_con);
     r = mk_row(t);
-    s_uart_in = mk_ta(r, "lenh...", 180);
-    s_uart_crlf = mk_check(r, "CRLF");
-    lv_obj_add_state(s_uart_crlf, LV_STATE_CHECKED);
-    mk_btn(r, LV_SYMBOL_RIGHT, uart_send_cb);
+    mk_gear(r, s_uart_panel);
+    mk_btn(r, "Start", uart_go_cb);
+    s_uart_in = mk_ta(r, "lenh...", 100);
+    lv_obj_set_flex_grow(s_uart_in, 1);
+    lv_obj_set_width(mk_btn(r, LV_SYMBOL_RIGHT, uart_send_cb), 38);
 
     /* CAN */
-    t = lv_tabview_add_tab(s_tv, "CAN");
-    tab_setup(t);
-    r = mk_row(t);
+    r = mk_panel(scr, &s_can_panel, &r2);
     s_can_rate = lv_dropdown_create(r);
     lv_dropdown_set_options(s_can_rate, "Auto\n25k\n50k\n100k\n125k\n250k\n500k\n800k\n1M");
-    lv_dropdown_set_selected(s_can_rate, 6);
     lv_obj_set_width(s_can_rate, 82);
-    s_can_id = mk_ta(r, "ID", 56);
-    s_can_mask = mk_ta(r, "mask", 56);
-    s_can_listen = mk_check(r, "L");
-    lv_obj_add_state(s_can_listen, LV_STATE_CHECKED);
-    mk_btn(r, "Go", can_apply_cb);
+    s_can_id = mk_hex(r, "ID");
+    s_can_mask = mk_hex(r, "mask");
+    s_can_listen = mk_check(r2, "Chi nghe");
+    mk_panel_end(s_can_panel, r2);
+
+    t = lv_tabview_add_tab(s_tv, "CAN");
+    tab_setup(t);
     s_can_lbl = mk_console(t, &s_can_con);
+    lv_label_set_long_mode(s_can_lbl, LV_LABEL_LONG_CLIP);
+    lv_obj_set_style_text_font(s_can_lbl, &lv_font_unscii_8, 0);
+    lv_obj_set_style_text_line_space(s_can_lbl, 4, 0);
     r = mk_row(t);
-    s_can_in = mk_ta(r, "123#DEADBEEF", 250);
-    mk_btn(r, LV_SYMBOL_RIGHT, can_send_cb);
+    mk_gear(r, s_can_panel);
+    lv_obj_set_width(s_can_go = mk_btn(r, "Go", can_go_cb), 50);
+    lv_obj_set_width(s_can_view = mk_btn(r, "LOG", can_view_cb), 48); /* ghi chế độ sẽ chuyển sang */
+    lv_obj_set_width(s_rec_btn = mk_btn(r, "REC", rec_cb), 48);
+    s_can_in = mk_ta(r, "123#DEAD", 80); /* gửi bằng phím OK trên bàn phím */
+    lv_obj_set_flex_grow(s_can_in, 1);
+    /* nút hẹp: bỏ đệm ngang của theme để chữ không bị cắt */
+    for (uint32_t i = 0; i < 4; i++) lv_obj_set_style_pad_hor(lv_obj_get_child(r, i), 2, 0);
 
     /* I2C */
     t = lv_tabview_add_tab(s_tv, "I2C");
@@ -823,6 +1233,7 @@ static void build_ui(void)
     lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(s_kb, ta_focus_cb, LV_EVENT_ALL, NULL);
 
+    cfg_load();
     lv_timer_create(con_timer, 100, NULL);
     tab_changed_cb(NULL);
 }
@@ -833,9 +1244,9 @@ void app_main(void)
     ESP_ERROR_CHECK(cyd_init("comm"));
     /* USB-serial (UART0): baud lấy từ config {"comm": {"pc_baud": 921600}} */
     s_pc_baud = cyd_cfg_int("pc_baud", 115200);
-    uart_driver_install(PCU, 1024, 2048, 0, NULL, 0);
+    uart_driver_install(PCU, 1024, 8192, 0, NULL, 0);
     uart_set_baudrate(PCU, s_pc_baud);
-    xTaskCreate(pc_task, "pc", 4096, NULL, 6, NULL);
+    xTaskCreatePinnedToCore(pc_task, "pc", 4096, NULL, 6, NULL, 0); /* có thể mở CAN -> core 0 */
     cyd_lock(-1);
     build_ui();
     cyd_unlock();
@@ -846,11 +1257,4 @@ void app_main(void)
         cyd_unlock();
         pc_enable(true);
     }
-    /* Mặc định từ config.json: {"comm": {"uart_baud": 115200}} */
-    int b = cyd_cfg_int("uart_baud", 115200);
-    for (int i = 0; i < (int)NBAUD; i++)
-        if (BAUDS[i] == b && cyd_lock(500)) {
-            lv_dropdown_set_selected(s_uart_baud, i + 1);
-            cyd_unlock();
-        }
 }

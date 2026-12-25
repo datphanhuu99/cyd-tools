@@ -104,10 +104,19 @@ Chỉ một chế độ chạy tại một thời điểm; **đổi tab = nhả 
 
 - UART: 8N1, chọn baud hoặc **Auto** (thử từng baud, chấm điểm theo tỉ lệ ký tự in được — cần thiết bị đang gửi text), gửi lệnh (+CRLF).
 - CAN: bitrate 25k…1M hoặc **Auto** (listen-only từng bitrate, nhận frame không lỗi bus), lọc ID/mask hex
-  (mask=0 → nhận hết; ID > 0x7FF → lọc ID mở rộng), tick `L` = listen-only (không ACK),
-  gửi kiểu cansend: `123#DEADBEEF`, `1ABCDEF0#01` (ID > 3 ký tự = 29 bit), `123#R` (RTR). Cần tắt `L` để gửi.
+  (mask=0 → nhận hết; ID > 0x7FF → lọc ID mở rộng), tick `Chi nghe` = listen-only (không ACK),
+  gửi kiểu cansend: `123#DEADBEEF`, `1ABCDEF0#01` (ID > 3 ký tự = 29 bit), `123#R` (RTR). Cần tắt `Chi nghe` để gửi.
+  Màn hình có 2 kiểu xem (nút **LOG/ID**): bảng theo ID (mặc định: `ID  DATA  frame/s`, tối đa 128 ID, vẽ 2 lần/s)
+  và LOG chạy dòng (mỗi 200 ms; tới dày quá thì chỉ hiện 8 frame cuối, phần bỏ qua ghi `... +N frame`). Thanh trên: `1000k 7800/s mat 0 loi 0` =
+  frame/s, frame mất ở driver, lỗi bus; thêm `SD-n` / `PC-n` khi thẻ hoặc USB không kịp (chỉ mất ở log/PC, bảng vẫn đếm đủ).
+  **REC** (đỏ = đang ghi): ghi mọi frame nhận được ra file mới `/sd/comm/can/NNNN.log`, dạng `candump -L`:
+  `(12.345678) can0 123#DEADBEEF`. Không bật REC thì frame CAN nhận được không ghi ra thẻ. Đổi tab/Stop = đóng file.
+  Nhận (`can_rx_task`, core 0) tách khỏi UI/SD/USB; `can_mon.c` không phụ thuộc ESP-IDF, biên dịch test được trên PC.
 - I2C: quét 0x08–0x77 ở 100 kHz, in bảng địa chỉ.
-- Mọi dữ liệu RX/TX + trạng thái ghi vào `/sd/comm/log/NNNN.txt`.
+- Dữ liệu UART, frame CAN gửi đi + trạng thái ghi vào `/sd/comm/log/NNNN.txt`.
+- **Cấu hình** (nút ⚙, mỗi tab UART/CAN một bảng): bấm ✓ để đóng và lưu vào NVS, khởi động lại vẫn còn; đang chạy thì tự chạy lại
+  với cấu hình mới. **Xuat SD** ghi `/sd/comm/config.json`, chép mục `comm` sang `/sd/config.json` để làm mặc định cho board khác
+  (`can_kbps`, `can_listen`, `can_id`, `can_mask`, `can_table`, `uart_baud`, `uart_rx35`, `uart_crlf`; 0 = Auto). NVS được ưu tiên hơn.
 
 ## Tool nav — dẫn đường qua BLE
 Không dùng chân ngoài. Điện thoại (app `android/` hoặc `scripts/nav-sim.py`) gửi bản đồ cục bộ, lộ trình, vị trí/hướng,
@@ -161,7 +170,7 @@ Xem `AGENTS.md`.
 ## Chuyển tiếp về PC (comm, nút USB góc trên-phải)
 Trạng thái nút được nhớ qua reset (mở cổng serial trên PC thường reset board). Khi bật, log ESP bị chặn.
 - **UART**: cầu nối trong suốt PC ↔ thiết bị, mở `/dev/ttyUSB0` ở `pc_baud` (mặc định 115200, đặt trong `{"comm": {"pc_baud": 921600}}`).
-- **CAN**: slcan/Lawicel (S2–S8, O/L/C, t/T/r/R, V/F/N). Linux:
+- **CAN** (bus 1M chạy đầy cần ~180 KB/s, 115200 baud chỉ tải ~11 KB/s → tăng `pc_baud` hoặc lọc ID): slcan/Lawicel (S2–S8, O/L/C, t/T/r/R, V/F/N). Linux:
   ```
   sudo slcand -o -s6 -t hw -S 115200 /dev/ttyUSB0 can0 && sudo ip link set can0 up
   candump can0
