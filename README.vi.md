@@ -222,3 +222,5 @@ Nhập câu hỏi bằng bàn phím cảm ứng (hoặc trang web `http://cyd-ge
 12 kHz 8-bit, ghi vào `/sd/gemini.pcm` (không có SD: RAM, tối đa ~4 s), phát ra loa sau khi trả lời xong (I2S built-in DAC, GPIO26).
 Cài đặt lưu NVS, không cần build lại: trang web, hoặc serial 115200 (`key <API_KEY>`, `wifi <ssid một phần> <pass>`,
 `model [auto]`, `ask <câu>`, `status`). API key lấy ở aistudio.google.com/apikey. Chữ trên màn không dấu.
+Cài Wi-Fi không cần PC: nút **WiFi** trên màn (quét, chọn mạng, gõ mật khẩu, Join); màn này tự mở khi chưa có Wi-Fi hoặc nối hỏng 2 lần.
+Lúc đó (hoặc khi thiếu API key) tool phát AP mở `CYD-Gemini`: nối điện thoại vào, mở `http://192.168.4.1/` để chọn Wi-Fi và dán API key. AP tự tắt khi đã nối Wi-Fi và có key.

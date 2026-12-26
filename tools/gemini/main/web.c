@@ -6,6 +6,8 @@
 #include "app.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_system.h"
 #include "mdns.h"
 
@@ -43,8 +45,8 @@ static void status_block(httpd_req_t *r)
     settings_get("ssid", ssid, sizeof(ssid));
     settings_get("model", m, sizeof(m));
     net_ip(ip, sizeof(ip));
-    snprintf(b, sizeof(b), "Status: <b>%s</b><br>Wi-Fi: %s (%s)<br>API key: %s<br>Model: %s<br>Free heap: %u (min %u)<br><br>Answer:\n",
-             gemini_status(), ssid, ip, *k ? "set" : "missing", *m ? m : "(auto)",
+    snprintf(b, sizeof(b), "Status: <b>%s</b><br>Wi-Fi: %s (%s) - %s<br>API key: %s<br>Model: %s<br>Free heap: %u (min %u)<br><br>Answer:\n",
+             gemini_status(), ssid, ip, net_status(), *k ? "set" : "missing", *m ? m : "(auto)",
              (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size());
     httpd_resp_sendstr_chunk(r, b);
     gemini_answer(s_ans, sizeof(s_ans));
@@ -71,7 +73,18 @@ static esp_err_t page_get(httpd_req_t *r)
         "<form method=post action=/save><label>Gemini API key</label>"
         "<input name=key type=password autocomplete=off placeholder='AIza... (empty = keep, - = clear)'>"
         "<label>Model</label><input name=model placeholder='auto'>"
-        "<label>Wi-Fi (2.4 GHz, partial name ok)</label><input name=ssid placeholder='empty = keep'>"
+        "<label>Wi-Fi (2.4 GHz) <a href=/rescan>rescan</a></label><input name=ssid list=ap placeholder='empty = keep'><datalist id=ap>");
+    {
+        net_ap_t l[20];
+        int n = net_scan_cached(l, 20);
+        for (int i = 0; i < n; i++) {
+            httpd_resp_sendstr_chunk(r, "<option value=\"");
+            send_escaped(r, l[i].ssid);
+            httpd_resp_sendstr_chunk(r, "\">");
+        }
+    }
+    httpd_resp_sendstr_chunk(r,
+        "</datalist>"
         "<input name=pass type=password placeholder='password' style='margin-top:6px'>"
         "<button>Save</button></form>"
         "<script>setInterval(()=>fetch('/st').then(r=>r.text()).then(t=>{document.getElementById('st').innerHTML=t}).catch(()=>{}),2500)</script>"
@@ -123,6 +136,13 @@ static esp_err_t redirect(httpd_req_t *r)
     return httpd_resp_send(r, NULL, 0);
 }
 
+static esp_err_t rescan_get(httpd_req_t *r)
+{
+    net_ap_t l[20];
+    net_scan(l, 20);
+    return redirect(r);
+}
+
 static esp_err_t ask_post(httpd_req_t *r)
 {
     static char body[700];
@@ -136,7 +156,6 @@ static esp_err_t save_post(httpd_req_t *r)
 {
     char body[512], v[100];
     if (read_body(r, body, sizeof(body)) < 0) return ESP_FAIL;
-    bool reboot = false;
     if (field(body, "key", v, sizeof(v)) && *v) {
         settings_set("key", strcmp(v, "-") ? v : "");
         settings_set("model", "");
@@ -145,24 +164,24 @@ static esp_err_t save_post(httpd_req_t *r)
     if (field(body, "ssid", v, sizeof(v)) && *v) {
         char pass[70] = "";
         field(body, "pass", pass, sizeof(pass));
-        settings_set("ssid", v);
-        settings_set("pass", pass);
-        reboot = true;
+        net_connect(v, pass);
     }
-    redirect(r);
-    if (reboot) { vTaskDelay(pdMS_TO_TICKS(500)); esp_restart(); }
-    return ESP_OK;
+    return redirect(r);
 }
 
 void web_start(void)
 {
+    static bool on;
+    if (on) return;
+    on = true;
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
     c.stack_size = 5120;
     c.max_open_sockets = 3;
     httpd_handle_t h;
-    if (httpd_start(&h, &c) != ESP_OK) { ESP_LOGE(TAG, "httpd start failed"); return; }
+    if (httpd_start(&h, &c) != ESP_OK) { ESP_LOGE(TAG, "httpd start failed"); on = false; return; }
     const httpd_uri_t u[] = {
         { .uri = "/", .method = HTTP_GET, .handler = page_get },
+        { .uri = "/rescan", .method = HTTP_GET, .handler = rescan_get },
         { .uri = "/st", .method = HTTP_GET, .handler = st_get },
         { .uri = "/ask", .method = HTTP_POST, .handler = ask_post },
         { .uri = "/save", .method = HTTP_POST, .handler = save_post },

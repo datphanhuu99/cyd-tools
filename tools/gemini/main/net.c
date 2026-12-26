@@ -1,4 +1,4 @@
-/* Wi-Fi STA: quét, chọn SSID chứa chuỗi đã lưu, nối lại khi mất. */
+/* Wi-Fi STA + SoftAP cấu hình (APSTA khi chưa có Wi-Fi/key). */
 #include <ctype.h>
 #include <string.h>
 #include "app.h"
@@ -8,13 +8,24 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #define TAG "net"
 #define GOT_IP BIT0
+#define NSCAN 20
 static EventGroupHandle_t s_ev;
+static SemaphoreHandle_t s_mx;
+static net_ap_t s_cache[NSCAN];
+static int s_ncache;
+static volatile bool s_setup, s_ap, s_reconnect;
+static char s_stat[48] = "Starting Wi-Fi";
 
 bool net_ready(void) { return s_ev && (xEventGroupGetBits(s_ev) & GOT_IP); }
+const char *net_status(void) { return s_stat; }
+bool net_setup_needed(void) { return s_setup; }
+bool net_ap_active(void) { return s_ap; }
+void net_free_scan(void) { s_ncache = 0; }
 
 void net_ip(char *out, size_t n)
 {
@@ -35,74 +46,143 @@ static void wifi_ev(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
-static bool pick_ssid(char *out, size_t n)
+int net_scan(net_ap_t *out, int max)
 {
-    static wifi_ap_record_t recs[20];
+    int n = 0;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
     wifi_scan_config_t sc = { 0 };
     uint16_t cnt = 20;
-    char cfg[33], want[33];
-    size_t i;
-    settings_get("ssid", cfg, sizeof(cfg));
-    if (!*cfg) return false;
-    if (esp_wifi_scan_start(&sc, true) != ESP_OK) return false;
-    esp_wifi_scan_get_ap_records(&cnt, recs);
-    ESP_LOGI(TAG, "scan: %d APs, want '%s'", cnt, cfg);
-    for (int k = 0; k < cnt && k < 8; k++) ESP_LOGI(TAG, "  AP '%s' ch%d %ddBm", recs[k].ssid, recs[k].primary, recs[k].rssi);
-    for (i = 0; cfg[i] && i < 32; i++) want[i] = tolower((unsigned char)cfg[i]);
-    want[i] = 0;
-    for (int k = 0; k < cnt; k++) {
-        char low[33];
-        size_t j;
-        for (j = 0; recs[k].ssid[j] && j < 32; j++) low[j] = tolower(recs[k].ssid[j]);
-        low[j] = 0;
-        if (strstr(low, want)) {
-            strncpy(out, (char *)recs[k].ssid, n);
-            return true;
+    wifi_ap_record_t *recs = malloc(sizeof(*recs) * cnt);
+    if (recs && esp_wifi_scan_start(&sc, true) == ESP_OK && esp_wifi_scan_get_ap_records(&cnt, recs) == ESP_OK) {
+        for (int k = 0; k < cnt && n < max; k++) {
+            if (!recs[k].ssid[0]) continue;
+            bool dup = false;
+            for (int j = 0; j < n; j++) if (!strcmp(out[j].ssid, (char *)recs[k].ssid)) dup = true;
+            if (dup) continue;
+            strncpy(out[n].ssid, (char *)recs[k].ssid, 32);
+            out[n].ssid[32] = 0;
+            out[n++].rssi = recs[k].rssi;
         }
+        s_ncache = n < NSCAN ? n : NSCAN;
+        memcpy(s_cache, out, sizeof(net_ap_t) * s_ncache);
     }
+    free(recs);
+    xSemaphoreGive(s_mx);
+    return n;
+}
+
+int net_scan_cached(net_ap_t *out, int max)
+{
+    int n = s_ncache < max ? s_ncache : max;
+    memcpy(out, s_cache, sizeof(net_ap_t) * n);
+    return n;
+}
+
+void net_connect(const char *ssid, const char *pass)
+{
+    settings_set("ssid", ssid);
+    settings_set("pass", pass ? pass : "");
+    s_setup = false;
+    s_reconnect = true;
+    esp_wifi_disconnect();
+}
+
+static void ap_set(bool on)
+{
+    if (on == s_ap) return;
+    if (on) {
+        wifi_config_t ap = { 0 };
+        strcpy((char *)ap.ap.ssid, AP_SSID);
+        ap.ap.ssid_len = strlen(AP_SSID);
+        ap.ap.max_connection = 2;
+        ap.ap.authmode = WIFI_AUTH_OPEN;
+        esp_wifi_set_mode(WIFI_MODE_APSTA);
+        esp_wifi_set_config(WIFI_IF_AP, &ap);
+        web_start();
+        ESP_LOGI(TAG, "AP '%s' on: http://192.168.4.1/", AP_SSID);
+    } else {
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        net_free_scan();
+        ESP_LOGI(TAG, "AP off");
+    }
+    s_ap = on;
+}
+
+static bool try_connect(void)
+{
+    char cfg[33], pass[65];
+    net_ap_t list[NSCAN];
+    settings_get("ssid", cfg, sizeof(cfg));
+    if (!*cfg) { snprintf(s_stat, sizeof(s_stat), "No Wi-Fi saved"); return false; }
+    snprintf(s_stat, sizeof(s_stat), "Scanning...");
+    int n = net_scan(list, NSCAN), pick = -1;
+    char want[33];
+    size_t i;
+    for (i = 0; cfg[i]; i++) want[i] = tolower((unsigned char)cfg[i]);
+    want[i] = 0;
+    for (int k = 0; k < n && pick < 0; k++) if (!strcmp(list[k].ssid, cfg)) pick = k;
+    for (int k = 0; k < n && pick < 0; k++) {
+        char low[33];
+        for (i = 0; list[k].ssid[i]; i++) low[i] = tolower((unsigned char)list[k].ssid[i]);
+        low[i] = 0;
+        if (strstr(low, want)) pick = k;
+    }
+    if (pick < 0) { snprintf(s_stat, sizeof(s_stat), "Wi-Fi not found"); return false; }
+    wifi_config_t wc = { 0 };
+    strncpy((char *)wc.sta.ssid, list[pick].ssid, sizeof(wc.sta.ssid));
+    settings_get("pass", pass, sizeof(pass));
+    strncpy((char *)wc.sta.password, pass, sizeof(wc.sta.password));
+    esp_wifi_set_config(WIFI_IF_STA, &wc);
+    snprintf(s_stat, sizeof(s_stat), "Connecting %.28s", list[pick].ssid);
+    esp_wifi_connect();
+    if (xEventGroupWaitBits(s_ev, GOT_IP, pdFALSE, pdTRUE, pdMS_TO_TICKS(15000)) & GOT_IP) return true;
+    esp_wifi_disconnect();
+    snprintf(s_stat, sizeof(s_stat), "Wi-Fi failed");
     return false;
 }
 
 static void net_task(void *arg)
 {
+    int fails = 0;
     for (;;) {
         if (!net_ready()) {
-            char ssid[33] = "";
-            if (pick_ssid(ssid, sizeof(ssid))) {
-                wifi_config_t wc = { 0 };
-                strncpy((char *)wc.sta.ssid, ssid, sizeof(wc.sta.ssid));
-                settings_get("pass", (char *)wc.sta.password, sizeof(wc.sta.password));
-                esp_wifi_set_config(WIFI_IF_STA, &wc);
-                ESP_LOGI(TAG, "Connecting Wi-Fi '%s'", ssid);
-                esp_wifi_connect();
-                if (!(xEventGroupWaitBits(s_ev, GOT_IP, pdFALSE, pdTRUE, pdMS_TO_TICKS(15000)) & GOT_IP)) {
-                    ESP_LOGW(TAG, "Wi-Fi connect timeout");
-                    esp_wifi_disconnect();
-                } else {
-                    static bool web_on;
-                    if (!web_on) { web_on = true; web_start(); }
-                }
-            } else {
-                ESP_LOGW(TAG, "Wi-Fi SSID not found/not set (use serial: wifi <ssid> <pass>)");
-                vTaskDelay(pdMS_TO_TICKS(8000));
+            s_reconnect = false;
+            if (try_connect()) {
+                fails = 0;
+                s_setup = false;
+            } else if (!s_reconnect) {
+                char ssid[33];
+                settings_get("ssid", ssid, sizeof(ssid));
+                if (!*ssid || ++fails >= 2) { s_setup = true; ap_set(true); }
+                if (!s_reconnect) vTaskDelay(pdMS_TO_TICKS(*ssid ? 5000 : 3000));
             }
+        } else {
+            char ip[16], key[8];
+            net_ip(ip, sizeof(ip));
+            snprintf(s_stat, sizeof(s_stat), "Wi-Fi OK %s", ip);
+            settings_get("key", key, sizeof(key));
+            ap_set(!*key);        /* còn thiếu key thì giữ AP để dán key từ điện thoại */
+            if (*key) web_start();
+            vTaskDelay(pdMS_TO_TICKS(2000));
         }
-        vTaskDelay(pdMS_TO_TICKS(3000));
     }
 }
 
 void net_start(void)
 {
     s_ev = xEventGroupCreate();
+    s_mx = xSemaphoreCreateMutex();
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_t *sta = esp_netif_create_default_wifi_sta();
     esp_netif_set_hostname(sta, "cyd-gemini");
+    esp_netif_create_default_wifi_ap();
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_ev, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_ev, NULL);
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
-    xTaskCreatePinnedToCore(net_task, "net", 4096, NULL, 4, NULL, 0);
+    xTaskCreatePinnedToCore(net_task, "net", 5120, NULL, 4, NULL, 0);
 }

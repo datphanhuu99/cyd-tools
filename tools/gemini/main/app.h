@@ -9,7 +9,16 @@ void settings_set(const char *k, const char *v);
 void serial_start(void);
 
 /* net.c */
+#define AP_SSID "CYD-Gemini"
+typedef struct { char ssid[33]; int8_t rssi; } net_ap_t;
 void net_start(void);
+int net_scan(net_ap_t *out, int max);          /* chặn ~2 s; trả số AP (đã bỏ trùng, mạnh -> yếu) */
+int net_scan_cached(net_ap_t *out, int max);   /* kết quả quét gần nhất (cho web) */
+void net_free_scan(void);
+void net_connect(const char *ssid, const char *pass);   /* lưu NVS rồi nối */
+const char *net_status(void);                  /* "No Wi-Fi saved" / "Connecting 'x'" / "Wi-Fi failed" / "Wi-Fi OK" */
+bool net_setup_needed(void);                   /* chưa có Wi-Fi hoặc nối hỏng */
+bool net_ap_active(void);
 bool net_ready(void);
 void net_ip(char *out, size_t n);
 void web_start(void);
