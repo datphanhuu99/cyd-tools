@@ -14,7 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cyd.h"
-#include "nvs.h"
+#include "cyd_link.h"
+#include "cyd_settings.h"
 #include "driver/gpio.h"
 #include "driver/i2c.h"
 #include "driver/twai.h"
@@ -527,6 +528,7 @@ static void pc_task(void *arg)
     char line[40];
     int ln = 0;
     for (;;) {
+        if (!s_pc && !s_pc_flush) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }   /* UART0 thuộc cyd_link khi PC tắt */
         int n = uart_read_bytes(PCU, buf, sizeof buf, pdMS_TO_TICKS(20));
         if (s_pc_flush) {
             s_pc_flush = false;
@@ -564,36 +566,25 @@ static void pc_enable(bool on)
 {
     static vprintf_like_t old_log;
     if (on && !s_pc) {
+        cyd_link_pause(true);                      /* link nhả UART0 cho cầu nối PC */
+        uart_set_baudrate(PCU, s_pc_baud);
         s_pc_flush = true;
         old_log = esp_log_set_vprintf(log_null); /* log ESP đi chung UART0 -> chặn hết */
     }
-    if (!on && s_pc && old_log) esp_log_set_vprintf(old_log);
+    if (!on && s_pc) {
+        if (old_log) esp_log_set_vprintf(old_log);
+        uart_set_baudrate(PCU, 115200);
+        cyd_link_pause(false);
+    }
     s_pc = on;
     if (on) set_status("PC on (%d baud): UART=cau noi, CAN=slcan", s_pc_baud);
     else set_status("PC off");
 }
 
 /* Nhớ trạng thái qua reset: mở cổng serial trên PC (DTR/RTS) thường reset board */
-static void pc_save(bool on)
-{
-    nvs_handle_t h;
-    if (nvs_open("comm", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_u8(h, "pc", on);
-        nvs_commit(h);
-        nvs_close(h);
-    }
-}
+static void pc_save(bool on) { cyd_set_put_i("comm", "pc2", on); }
 
-static bool pc_saved(void)
-{
-    nvs_handle_t h;
-    uint8_t v = 0;
-    if (nvs_open("comm", NVS_READONLY, &h) == ESP_OK) {
-        nvs_get_u8(h, "pc", &v);
-        nvs_close(h);
-    }
-    return v;
-}
+static bool pc_saved(void) { return cyd_set_get_i("comm", "pc2", 0) != 0; }
 
 static void pc_toggle_cb(lv_event_t *e)
 {
@@ -833,8 +824,7 @@ void app_main(void)
     ESP_ERROR_CHECK(cyd_init("comm"));
     /* USB-serial (UART0): baud lấy từ config {"comm": {"pc_baud": 921600}} */
     s_pc_baud = cyd_cfg_int("pc_baud", 115200);
-    uart_driver_install(PCU, 1024, 2048, 0, NULL, 0);
-    uart_set_baudrate(PCU, s_pc_baud);
+    ESP_ERROR_CHECK(cyd_link_start(&(cyd_link_cfg_t){.id = "comm"}));   /* cài driver UART0; PC bật cầu nối thì link tạm dừng */
     xTaskCreate(pc_task, "pc", 4096, NULL, 6, NULL);
     cyd_lock(-1);
     build_ui();

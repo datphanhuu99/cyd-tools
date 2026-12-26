@@ -1,5 +1,5 @@
-idf_component_register(SRCS "main.c" "settings.c" "net.c" "web.c" "gemini.c" "audio.c"
+idf_component_register(SRCS "main.c" "cmds.c" "gemini_web.c" "gemini.c"
                        INCLUDE_DIRS "."
-                       REQUIRES cyd_ui driver app_update nvs_flash esp_wifi esp_netif esp_event
-                                esp_http_client esp_http_server esp_websocket_client mbedtls mdns lwip
+                       REQUIRES cyd_ui cyd_net cyd_settings cyd_audio cyd_link driver nvs_flash
+                                esp_http_client esp_websocket_client mbedtls
                        EMBED_TXTFILES "google_roots.pem")

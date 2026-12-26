@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "app.h"
+#include "cyd_audio.h"
+#include "cyd_settings.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -53,7 +55,6 @@ uint32_t gemini_answer(char *out, size_t n)
     return s_seq;
 }
 
-void gemini_reset_model(void) { settings_set("model", ""); }
 
 bool gemini_ask(const char *q)
 {
@@ -98,7 +99,7 @@ static volatile size_t s_rx;
 
 static void ob_flush(void)
 {
-    if (P.on) { audio_rec_put(P.ob, P.on); P.on = 0; }
+    if (P.on) { cyd_audio_rec_put(P.ob, P.on); P.on = 0; }
 }
 
 static int b64v(uint8_t c)
@@ -324,7 +325,7 @@ static int session(const char *key, const char *model, bool save)
     s_ready = s_done = s_err = false;
     memset(&P, 0, sizeof(P));
     s_rx = 0;
-    audio_rec_begin();
+    cyd_audio_rec_begin("/sd/gemini.pcm");
     snprintf(uri, sizeof(uri), "wss://" HOST "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=%s", key);
     esp_websocket_client_config_t c = {
         .uri = uri,
@@ -341,7 +342,7 @@ static int session(const char *key, const char *model, bool save)
     ulTaskNotifyTake(pdTRUE, 0);
     esp_websocket_client_start(s_ws);
     if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(15000))) {
-        set_status("Error: connect"); session_stop(); audio_rec_end(); return 2;
+        set_status("Error: connect"); session_stop(); cyd_audio_rec_end(); return 2;
     }
     heap_log("ws up");
     int n = snprintf(js, sizeof(js),
@@ -349,9 +350,9 @@ static int session(const char *key, const char *model, bool save)
         "\"outputAudioTranscription\":{},\"systemInstruction\":{\"parts\":[{\"text\":\"%s\"}]}}}", model, PROMPT);
     esp_websocket_client_send_text(s_ws, js, n, pdMS_TO_TICKS(3000));
     if (!wait_flag(&s_ready, 15000)) {
-        ESP_LOGW(TAG, "setup failed for %s", model); session_stop(); audio_rec_end(); return 1;
+        ESP_LOGW(TAG, "setup failed for %s", model); session_stop(); cyd_audio_rec_end(); return 1;
     }
-    if (save) settings_set("model", model);
+    if (save) cyd_set_put(NS, "model", model);
     json_esc(qe, sizeof(qe), s_q);
     n = snprintf(js, sizeof(js),
         "{\"clientContent\":{\"turns\":[{\"role\":\"user\",\"parts\":[{\"text\":\"%s\"}]}],\"turnComplete\":true}}", qe);
@@ -361,13 +362,13 @@ static int session(const char *key, const char *model, bool save)
     vTaskDelay(pdMS_TO_TICKS(300));      /* phiên âm có thể đến ngay sau turnComplete */
     heap_log("answer done");
     session_stop();
-    size_t bytes = audio_rec_end();
+    size_t bytes = cyd_audio_rec_end();
     ESP_LOGI(TAG, "rx %u B, text %u chars, audio %u samples", (unsigned)s_rx, (unsigned)s_ans_len, (unsigned)bytes);
     if (!ok && !s_ans_len) { set_status("Error: no answer"); return 2; }
     if (bytes) {
         set_status("Speaking");
         heap_log("play");
-        audio_play();
+        cyd_audio_play(AUDIO_RATE);
     }
     set_status("Done");
     return 0;
@@ -377,10 +378,10 @@ static void run_question(void)
 {
     static char key[64], model[96];
     s_ans_len = 0; s_ans[0] = 0; s_seq++;
-    settings_get("key", key, sizeof(key));
+    cyd_set_get(NS, "key", key, sizeof(key));
     if (!*key) { set_status("No API key"); return; }
-    if (!net_ready()) { set_status("No Wi-Fi"); return; }
-    settings_get("model", model, sizeof(model));
+    if (!cyd_net_ready()) { set_status("No Wi-Fi"); return; }
+    cyd_set_get(NS, "model", model, sizeof(model));
     int r = 1;
     if (*model) {
         r = session(key, model, false);

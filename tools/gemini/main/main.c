@@ -1,11 +1,13 @@
 /*
- * gemini: hỏi Gemini AI bằng chữ -> câu trả lời hiện trên LCD trước, rồi phát tiếng ra loa CYD (GPIO26 DAC).
- * Nhập: bàn phím cảm ứng hoặc trang web http://cyd-gemini.local/ ; cài Wi-Fi/API key qua web hoặc serial
- * (xem settings.c). Chữ trên màn hình là tiếng Anh/không dấu.
+ * gemini: hỏi Gemini AI bằng chữ -> câu trả lời hiện trên LCD trước, rồi phát tiếng ra loa CYD (cyd_audio).
+ * Wi-Fi/AP/web/chọn Wi-Fi là cyd_net; cài đặt là cyd_settings; lệnh serial qua cyd_link (cmds.c).
+ * Chữ trên màn hình là tiếng Anh/không dấu.
  */
 #include <string.h>
 #include "app.h"
 #include "cyd.h"
+#include "cyd_link.h"
+#include "cyd_settings.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
@@ -13,127 +15,44 @@
 #include "freertos/task.h"
 
 static lv_obj_t *s_status, *s_panel, *s_ans, *s_ta, *s_send, *s_kb;
-static lv_obj_t *s_wf, *s_wf_list, *s_wf_title, *s_wf_pw, *s_wf_conn, *s_wf_foot;
-static char s_wf_ssid[33];
-static volatile bool s_scan_busy, s_scan_done;
-static net_ap_t s_aps[16];
-static int s_nap;
-static bool s_auto_done;
 static uint32_t s_seq_shown = ~0u;
 static char s_buf[3100], s_last_status[48];
+static volatile uint32_t s_ticks;
 
-static void layout(bool typing)
+static void layout_main(void)
 {
-    if (typing) {
-        lv_obj_add_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_pos(s_ta, 4, 34);
-        lv_obj_set_pos(s_send, 256, 34);
-    } else {
-        lv_obj_clear_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_pos(s_ta, 4, 196);
-        lv_obj_set_pos(s_send, 256, 196);
-    }
+    lv_obj_clear_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_pos(s_ta, 4, 196);
+    lv_obj_set_pos(s_send, 256, 196);
 }
 
-static void wf_show(bool on);
-static void wf_pick_cb(lv_event_t *e);
+static void layout_typing(void)
+{
+    lv_obj_add_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_clear_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_pos(s_ta, 4, 34);
+    lv_obj_set_pos(s_send, 256, 34);
+}
 
 static void do_send(void)
 {
     const char *q = lv_textarea_get_text(s_ta);
     if (*q && gemini_ask(q)) {
         lv_textarea_set_text(s_ta, "");
-        layout(false);
+        layout_main();
     }
 }
 
 static void ta_cb(lv_event_t *e)
 {
     lv_event_code_t c = lv_event_get_code(e);
-    if (c == LV_EVENT_FOCUSED) layout(true);
+    if (c == LV_EVENT_FOCUSED) layout_typing();
     else if (c == LV_EVENT_READY) do_send();
-    else if (c == LV_EVENT_CANCEL) layout(false);
+    else if (c == LV_EVENT_CANCEL) layout_main();
 }
 
 static void send_cb(lv_event_t *e) { do_send(); }
-
-static void scan_task(void *a)
-{
-    static net_ap_t tmp[16];
-    int n = net_scan(tmp, 16);
-    memcpy(s_aps, tmp, sizeof(tmp));
-    s_nap = n;
-    s_scan_busy = false;
-    s_scan_done = true;
-    vTaskDelete(NULL);
-}
-
-static void wf_scan(void)
-{
-    if (s_scan_busy) return;
-    s_scan_busy = true;
-    lv_label_set_text(s_wf_title, "Scanning...");
-    xTaskCreate(scan_task, "scan", 4096, NULL, 3, NULL);
-}
-
-static void wf_pick_cb(lv_event_t *e)
-{
-    int i = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
-    strncpy(s_wf_ssid, s_aps[i].ssid, 32);
-    lv_label_set_text_fmt(s_wf_title, "Password for %s", s_wf_ssid);
-    lv_obj_add_flag(s_wf_list, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(s_wf_foot, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(s_wf_pw, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(s_wf_conn, LV_OBJ_FLAG_HIDDEN);
-    lv_textarea_set_text(s_wf_pw, "");
-    lv_keyboard_set_textarea(s_kb, s_wf_pw);
-    lv_obj_clear_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
-}
-
-static void wf_connect_cb(lv_event_t *e)
-{
-    if (!s_wf_ssid[0]) return;
-    net_connect(s_wf_ssid, lv_textarea_get_text(s_wf_pw));
-    wf_show(false);
-}
-
-static void wf_scan_cb(lv_event_t *e) { wf_scan(); }
-static void wf_back_cb(lv_event_t *e) { wf_show(false); }
-static void wf_open_cb(lv_event_t *e) { wf_show(true); }
-
-static void wf_show(bool on)
-{
-    if (!on) {
-        lv_obj_add_flag(s_wf, LV_OBJ_FLAG_HIDDEN);
-        lv_keyboard_set_textarea(s_kb, s_ta);
-        layout(false);
-        return;
-    }
-    lv_obj_clear_flag(s_wf, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(s_wf_list, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(s_wf_foot, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(s_wf_pw, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(s_wf_conn, LV_OBJ_FLAG_HIDDEN);
-    s_wf_ssid[0] = 0;
-    wf_scan();
-}
-
-static lv_obj_t *mkbtn(lv_obj_t *p, const char *t, int x, int y, int w, int h, lv_event_cb_t cb)
-{
-    lv_obj_t *b = lv_btn_create(p);
-    lv_obj_set_pos(b, x, y);
-    lv_obj_set_size(b, w, h);
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *l = lv_label_create(b);
-    lv_label_set_text(l, t);
-    lv_obj_center(l);
-    return b;
-}
-
-static volatile uint32_t s_ticks;
 
 static void tick_cb(lv_timer_t *t)
 {
@@ -141,32 +60,11 @@ static void tick_cb(lv_timer_t *t)
     if (!wdt) { wdt = true; esp_task_wdt_add(NULL); }   /* task LVGL bị treo >5 s -> WDT báo */
     esp_task_wdt_reset();
     s_ticks++;
-    char ip[16];
-    const char *st = gemini_status();
     uint32_t seq = gemini_answer(s_buf, sizeof(s_buf));
-    const char *top = !net_ready() ? net_status() : !settings_has("key") ? "No API key" : st;
+    const char *top = !cyd_net_ready() ? cyd_net_status() : !cyd_set_has(NS, "key") ? "No API key" : gemini_status();
     if (strcmp(top, s_last_status)) {
         strncpy(s_last_status, top, sizeof(s_last_status) - 1);
         lv_label_set_text(s_status, top);
-    }
-    (void)ip;
-    if (net_setup_needed() && !s_auto_done) { s_auto_done = true; wf_show(true); }
-    if (!net_setup_needed()) s_auto_done = false;
-    if (s_scan_done) {
-        s_scan_done = false;
-        lv_obj_clean(s_wf_list);
-        for (int i = 0; i < s_nap; i++) {
-            char t[64];
-            snprintf(t, sizeof(t), "%s  (%d dBm)", s_aps[i].ssid, s_aps[i].rssi);
-            lv_obj_t *b = lv_list_add_btn(s_wf_list, LV_SYMBOL_WIFI, t);
-            lv_obj_set_user_data(b, (void *)(intptr_t)i);
-            lv_obj_add_event_cb(b, wf_pick_cb, LV_EVENT_CLICKED, NULL);
-        }
-        if (!s_nap) lv_list_add_text(s_wf_list, "No networks found");
-        lv_label_set_text(s_wf_title, "Select network");
-    }
-    if (!lv_obj_has_flag(s_wf, LV_OBJ_FLAG_HIDDEN)) {
-        lv_label_set_text_fmt(s_wf_foot, net_ap_active() ? "AP %s: http://192.168.4.1/" : "%s", net_ap_active() ? AP_SSID : net_status());
     }
     if (seq != s_seq_shown) {
         s_seq_shown = seq;
@@ -203,8 +101,7 @@ void app_main(void)
     lv_obj_set_width(s_status, 160);
     lv_label_set_long_mode(s_status, LV_LABEL_LONG_DOT);
     lv_label_set_text(s_status, "Starting");
-
-    mkbtn(scr, "WiFi", 264, 4, 52, 26, wf_open_cb);
+    cyd_net_ui_button(scr, 264, 4, 52, 26);
 
     s_panel = lv_obj_create(scr);
     lv_obj_set_pos(s_panel, 4, 34);
@@ -228,43 +125,19 @@ void app_main(void)
     lv_label_set_text(l, "Send");
     lv_obj_center(l);
 
-    s_wf = lv_obj_create(scr);
-    lv_obj_set_size(s_wf, 320, 240);
-    lv_obj_set_pos(s_wf, 0, 0);
-    lv_obj_set_style_radius(s_wf, 0, 0);
-    lv_obj_set_style_pad_all(s_wf, 0, 0);
-    mkbtn(s_wf, "Back", 4, 4, 56, 28, wf_back_cb);
-    mkbtn(s_wf, "Rescan", 252, 4, 64, 28, wf_scan_cb);
-    s_wf_title = lv_label_create(s_wf);
-    lv_obj_set_pos(s_wf_title, 66, 10);
-    lv_obj_set_width(s_wf_title, 182);
-    lv_label_set_long_mode(s_wf_title, LV_LABEL_LONG_DOT);
-    s_wf_list = lv_list_create(s_wf);
-    lv_obj_set_pos(s_wf_list, 4, 38);
-    lv_obj_set_size(s_wf_list, 312, 170);
-    s_wf_foot = lv_label_create(s_wf);
-    lv_obj_set_pos(s_wf_foot, 4, 214);
-    lv_obj_set_width(s_wf_foot, 312);
-    lv_label_set_long_mode(s_wf_foot, LV_LABEL_LONG_DOT);
-    s_wf_pw = lv_textarea_create(s_wf);
-    lv_textarea_set_one_line(s_wf_pw, true);
-    lv_textarea_set_password_mode(s_wf_pw, false);
-    lv_textarea_set_placeholder_text(s_wf_pw, "Password");
-    lv_obj_set_pos(s_wf_pw, 4, 38);
-    lv_obj_set_size(s_wf_pw, 248, 40);
-    s_wf_conn = mkbtn(s_wf, "Join", 256, 38, 60, 40, wf_connect_cb);
-    lv_obj_add_flag(s_wf, LV_OBJ_FLAG_HIDDEN);
-
+    cyd_net_ui_create(scr);          /* trước bàn phím: bàn phím nằm trên */
     s_kb = lv_keyboard_create(scr);
     lv_obj_set_size(s_kb, 320, 150);
     lv_keyboard_set_textarea(s_kb, s_ta);
     lv_obj_add_event_cb(s_kb, ta_cb, LV_EVENT_ALL, NULL);
-    layout(false);
+    cyd_net_ui_bind_keyboard(s_kb, s_ta, layout_main);
+    layout_main();
     lv_timer_create(tick_cb, 250, NULL);
     cyd_unlock();
 
-    serial_start();
+    ESP_ERROR_CHECK(cyd_link_start(&(cyd_link_cfg_t){.id = "gemini", .line = cmds_line}));
     gemini_start();
-    net_start();
+    cyd_net_cfg_t nc = gemini_web_cfg();
+    cyd_net_start(&nc);
     xTaskCreate(heartbeat, "hb", 3072, NULL, 2, NULL);
 }
