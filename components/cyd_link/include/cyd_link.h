@@ -8,7 +8,7 @@
  *   CYDRUN <tên.bin>                 -> OK loaded | OK flash | ERR ...; app xử lý qua cb.run
  *   CYDBOOT                          -> OK, rồi về launcher (dùng được trong tool có bật link)
  * Dòng không nhận ra (tối đa CYD_LINK_LINE_MAX byte) chuyển cho cb.line nếu có, không thì bỏ qua; log ESP có thể xen vào, phía PC chỉ đọc các từ khoá trên.
- * Tool đã dùng UART0 cho việc khác (vd comm: cầu nối PC) thì KHÔNG bật link.
+ * Mọi tool nên bật link (PC luôn CYDPING/CYDBOOT được). Tool cần UART0 tạm thời (comm: cầu nối PC) gọi cyd_link_pause().
  */
 #pragma once
 #include <stdbool.h>
@@ -38,6 +38,9 @@ typedef struct {
 
 /* Cài driver UART0 + task xử lý, in "CYDL READY". cfg được chép lại. */
 esp_err_t cyd_link_start(const cyd_link_cfg_t *cfg);
+
+/* Tạm dừng đọc UART0 (tool cần UART0 cho việc khác, vd cầu nối PC của comm); chờ link nhả cổng. */
+void cyd_link_pause(bool on);
 
 #ifdef __cplusplus
 }

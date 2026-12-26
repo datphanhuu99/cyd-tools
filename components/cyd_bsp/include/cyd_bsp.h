@@ -35,6 +35,8 @@ extern "C" {
 #define CYD_LED_G 16
 #define CYD_LED_B 17
 #define CYD_BOOT_BTN 0
+#define CYD_SPK_DAC 26 /* loa: DAC2 (qua ampli) */
+/* CHÂN DÙNG CHUNG: GPIO25 = CYD_TP_CLK (touch) = DAC1. Ai bật DAC1 phải gọi cyd_tp_pin_restore() sau đó. */
 /* Chân trống cho tool (CN1 + P3) */
 #define CYD_IO22 22
 #define CYD_IO27 27
@@ -58,6 +60,8 @@ void cyd_lcd_backlight(bool on);
 
 /* Cảm ứng XPT2046 (toạ độ thô 12 bit). z_min: ngưỡng lực nhấn Z1. */
 void cyd_tp_init(int z_min);
+/* Trả GPIO25 (CLK touch) về GPIO output mức thấp sau khi bị mạch khác (DAC1/RTC) chiếm. */
+void cyd_tp_pin_restore(void);
 /* true nếu đang chạm và mẫu ổn định (*rx,*ry = trung vị 7 mẫu). irq_low (có thể NULL):
  * PENIRQ đang thấp (có chạm nhưng mẫu có thể bị loại vì nhiễu). */
 bool cyd_tp_read_raw(int *rx, int *ry, bool *irq_low);

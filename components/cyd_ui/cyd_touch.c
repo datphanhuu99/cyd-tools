@@ -5,7 +5,7 @@
 #include <string.h>
 #include "cyd.h"
 #include "esp_log.h"
-#include "nvs.h"
+#include "cyd_settings.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -39,13 +39,7 @@ static void raw_to_screen(int rx, int ry, int *sx, int *sy)
 
 static void cal_load(void)
 {
-    nvs_handle_t h;
-    size_t len = sizeof(s_cal);
-    s_cal_ok = false;
-    if (nvs_open("cyd_touch", NVS_READONLY, &h) == ESP_OK) {
-        s_cal_ok = nvs_get_blob(h, "cal", s_cal, &len) == ESP_OK && len == sizeof(s_cal);
-        nvs_close(h);
-    }
+    s_cal_ok = cyd_set_get_blob("cyd_touch", "cal", s_cal, sizeof(s_cal));
     ESP_LOGI(TAG, "hiệu chỉnh: %s", s_cal_ok ? "NVS" : "mặc định");
 }
 
@@ -192,12 +186,7 @@ bool cyd_touch_calibrate(void)
     if (ok) {
         memcpy(s_cal, k, sizeof(k));
         s_cal_ok = true;
-        nvs_handle_t h;
-        if (nvs_open("cyd_touch", NVS_READWRITE, &h) == ESP_OK) {
-            nvs_set_blob(h, "cal", s_cal, sizeof(s_cal));
-            nvs_commit(h);
-            nvs_close(h);
-        }
+        cyd_set_put_blob("cyd_touch", "cal", s_cal, sizeof(s_cal));
         /* số nguyên x10000: launcher dùng newlib nano (không in được %f) */
         cyd_log_printf("touch cal x1e4: %d %d %d %d %d %d", (int)(k[0] * 1e4f), (int)(k[1] * 1e4f),
                        (int)(k[2] * 1e4f), (int)(k[3] * 1e4f), (int)(k[4] * 1e4f), (int)(k[5] * 1e4f));

@@ -97,3 +97,10 @@ void cyd_tp_wait_release(void)
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
+
+void cyd_tp_pin_restore(void)
+{
+    gpio_reset_pin(CYD_TP_CLK);
+    gpio_set_direction(CYD_TP_CLK, GPIO_MODE_OUTPUT);
+    gpio_set_level(CYD_TP_CLK, 0);
+}

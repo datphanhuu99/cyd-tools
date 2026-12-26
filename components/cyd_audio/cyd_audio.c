@@ -3,17 +3,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "app.h"
-#include "cyd.h"
+#include "cyd_audio.h"
+#include "cyd_bsp.h"
+#include "cyd_sys.h"
 #include "driver/gpio.h"
 #include "driver/i2s.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#define TAG "audio"
-#define PCM_PATH CYD_SD_MOUNT "/gemini.pcm"
-#define RAM_MAX (48 * 1024)
+#define TAG "cyd_audio"
+#define DEF_PATH CYD_SD_MOUNT "/audio.pcm"
+static char s_path[64] = DEF_PATH;
+#define CYD_AUDIO_RAM_MAX (48 * 1024)
 
 static FILE *s_f;
 static uint8_t *s_ram;
@@ -26,48 +28,49 @@ static void flush_chunk(void)
     if (!s_cn) return;
     if (s_f) {
         if (fwrite(s_chunk, 1, s_cn, s_f) == s_cn) s_len += s_cn;
-    } else if (s_ram && s_len + s_cn <= RAM_MAX) {
+    } else if (s_ram && s_len + s_cn <= CYD_AUDIO_RAM_MAX) {
         memcpy(s_ram + s_len, s_chunk, s_cn);
         s_len += s_cn;
     }
     s_cn = 0;
 }
 
-void audio_rec_begin(void)
+void cyd_audio_rec_begin(const char *path)
 {
+    snprintf(s_path, sizeof(s_path), "%s", path ? path : DEF_PATH);
     s_len = s_cn = 0;
     if (s_f) { fclose(s_f); s_f = NULL; }
-    if (cyd_sd_mounted()) s_f = fopen(PCM_PATH, "wb");
+    if (cyd_sd_mounted()) s_f = fopen(s_path, "wb");
     ESP_LOGI(TAG, "record to %s", s_f ? "SD" : "RAM (48KB cap, allocated on first sample)");
 }
 
-void audio_rec_put(const uint8_t *p, size_t n)
+void cyd_audio_rec_put(const uint8_t *p, size_t n)
 {
-    if (!s_f && !s_ram) s_ram = malloc(RAM_MAX);   /* sau bắt tay TLS (đỉnh RAM) */
+    if (!s_f && !s_ram) s_ram = malloc(CYD_AUDIO_RAM_MAX);   /* sau bắt tay TLS (đỉnh RAM) */
     for (size_t i = 0; i < n; i++) {
         s_chunk[s_cn++] = p[i];
         if (s_cn == sizeof(s_chunk)) flush_chunk();
     }
 }
 
-size_t audio_rec_end(void)
+size_t cyd_audio_rec_end(void)
 {
     flush_chunk();
     if (s_f) { fclose(s_f); s_f = NULL; }
     return s_len;
 }
 
-void audio_play(void)
+void cyd_audio_play(int rate)
 {
-    if (!s_len) return;
+    if (!s_len || rate <= 0) return;
     FILE *f = NULL;
     if (!s_ram) {
-        f = fopen(PCM_PATH, "rb");
+        f = fopen(s_path, "rb");
         if (!f) return;
     }
     i2s_config_t c = {
         .mode = I2S_MODE_MASTER | I2S_MODE_TX | I2S_MODE_DAC_BUILT_IN,
-        .sample_rate = AUDIO_RATE,
+        .sample_rate = rate,
         .bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT,
         .channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT,
         .communication_format = I2S_COMM_FORMAT_STAND_MSB,
@@ -99,11 +102,9 @@ void audio_play(void)
     i2s_zero_dma_buffer(I2S_NUM_0);
     vTaskDelay(pdMS_TO_TICKS(100));
     i2s_driver_uninstall(I2S_NUM_0);
-    gpio_reset_pin(CYD_TP_CLK);                  /* trả GPIO25 cho touch bit-bang */
-    gpio_set_direction(CYD_TP_CLK, GPIO_MODE_OUTPUT);
-    gpio_set_level(CYD_TP_CLK, 0);
+    cyd_tp_pin_restore();                        /* trả GPIO25 cho touch bit-bang */
     if (f) fclose(f);
     free(s_ram);
     s_ram = NULL;
-    ESP_LOGI(TAG, "played %u samples (%u ms)", (unsigned)s_len, (unsigned)(s_len * 1000 / AUDIO_RATE));
+    ESP_LOGI(TAG, "played %u samples (%u ms)", (unsigned)s_len, (unsigned)(s_len * 1000 / rate));
 }

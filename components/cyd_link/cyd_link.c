@@ -42,7 +42,7 @@ static void status(const char *fmt, const char *arg)
 
 /* Nhận file. "A" được gửi ngay khi đủ khối, rồi mới ghi SD + CRC: PC gửi khối kế tiếp
  * (nằm trong buffer RX của UART) trong lúc ghi thẻ. Lỗi ghi báo bằng ERR ở chỗ PC chờ A/DONE. */
-static void do_put(const char *name, long size, uint32_t crc_want)
+static void do_put_inner(const char *name, long size, uint32_t crc_want)
 {
     cyd_fw_rx_t *rx;
     esp_err_t err = cyd_fw_rx_begin(&rx, name, size);
@@ -82,6 +82,16 @@ static void do_put(const char *name, long size, uint32_t crc_want)
     if (s_cfg.changed) s_cfg.changed(s_cfg.ctx);
 }
 
+/* Bộ đệm khối chỉ cấp phát trong lúc nhận file (tool khác cần RAM, vd TLS) */
+static void do_put(const char *name, long size, uint32_t crc_want)
+{
+    s_buf = malloc(BLK);
+    if (!s_buf) { say("ERR mem"); return; }
+    do_put_inner(name, size, crc_want);
+    free(s_buf);
+    s_buf = NULL;
+}
+
 static void do_run(const char *name)
 {
     if (!cyd_fw_name_ok(name)) {
@@ -113,13 +123,23 @@ static void ls_cb(const char *name, long size, void *ctx)
     say("F %s %ld%s", name, size, cyd_fw_is_loaded(name) ? " *" : "");
 }
 
+static volatile bool s_paused, s_idle;
+
+void cyd_link_pause(bool on)
+{
+    s_paused = on;
+    for (int i = 0; on && !s_idle && i < 30; i++) vTaskDelay(pdMS_TO_TICKS(10));
+}
+
 static void link_task(void *arg)
 {
     static char line[CYD_LINK_LINE_MAX], raw[CYD_LINK_LINE_MAX];
     int ln = 0;
     uint8_t c;
     for (;;) {
-        if (uart_read_bytes(PCU, &c, 1, portMAX_DELAY) != 1) continue;
+        if (s_paused) { s_idle = true; vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+        s_idle = false;
+        if (uart_read_bytes(PCU, &c, 1, pdMS_TO_TICKS(100)) != 1) continue;
         if (c != '\n' && c != '\r') {
             if (ln < (int)sizeof line - 1) line[ln++] = c;
             continue;
@@ -158,8 +178,6 @@ static void link_task(void *arg)
 esp_err_t cyd_link_start(const cyd_link_cfg_t *cfg)
 {
     if (cfg) s_cfg = *cfg;
-    s_buf = malloc(BLK);
-    if (!s_buf) return ESP_ERR_NO_MEM;
     /* RX buffer chứa được hơn 2 khối: khối kế tiếp về trong lúc đang ghi SD */
     /* ISR trong IRAM: vẫn chạy khi cache tắt (đọc/ghi flash, vd tính SHA ota_0), không thì FIFO
      * 128 B tràn ở 921600 baud và mất dữ liệu. Cần CONFIG_UART_ISR_IN_IRAM=y. */
