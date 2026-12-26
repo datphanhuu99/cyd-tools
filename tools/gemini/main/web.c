@@ -100,7 +100,7 @@ static esp_err_t render_page(emit_t em, void *cx)
     return ESP_OK;
 }
 
-static esp_err_t emit_http(void *cx, const char *s) { return httpd_resp_sendstr_chunk((httpd_req_t *)cx, s); }
+static esp_err_t emit_http(void *cx, const char *s) { return *s ? httpd_resp_sendstr_chunk((httpd_req_t *)cx, s) : ESP_OK; }
 
 static esp_err_t finish(httpd_req_t *r, esp_err_t e)
 {
