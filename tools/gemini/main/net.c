@@ -215,12 +215,12 @@ static void net_task(void *arg)
                 if (!s_reconnect) vTaskDelay(pdMS_TO_TICKS(*ssid ? 5000 : 3000));
             }
         } else {
-            char ip[16], key[8];
+            char ip[16];
+            bool key = settings_has("key");
             net_ip(ip, sizeof(ip));
             snprintf(s_stat, sizeof(s_stat), "Wi-Fi OK %s", ip);
-            settings_get("key", key, sizeof(key));
-            ap_set(!*key);        /* còn thiếu key thì giữ AP để dán key từ điện thoại */
-            if (*key) web_start();
+            ap_set(!key);        /* còn thiếu key thì giữ AP để dán key từ điện thoại */
+            if (key) web_start();
             vTaskDelay(pdMS_TO_TICKS(2000));
         }
     }

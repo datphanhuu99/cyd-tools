@@ -5,6 +5,7 @@
 
 /* settings.c: NVS namespace "gemini" (key, ssid, pass, model) */
 void settings_get(const char *k, char *out, size_t n);
+bool settings_has(const char *k); /* có giá trị (không cần đọc ra, không giới hạn độ dài) */
 void settings_set(const char *k, const char *v);
 void serial_start(void);
 

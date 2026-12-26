@@ -136,9 +136,7 @@ static void tick_cb(lv_timer_t *t)
     char ip[16];
     const char *st = gemini_status();
     uint32_t seq = gemini_answer(s_buf, sizeof(s_buf));
-    char key[8];
-    settings_get("key", key, sizeof(key));
-    const char *top = !net_ready() ? net_status() : !*key ? "No API key" : st;
+    const char *top = !net_ready() ? net_status() : !settings_has("key") ? "No API key" : st;
     if (strcmp(top, s_last_status)) {
         strncpy(s_last_status, top, sizeof(s_last_status) - 1);
         lv_label_set_text(s_status, top);

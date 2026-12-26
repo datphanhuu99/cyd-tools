@@ -37,12 +37,12 @@ void audio_rec_begin(void)
     s_len = s_cn = 0;
     if (s_f) { fclose(s_f); s_f = NULL; }
     if (cyd_sd_mounted()) s_f = fopen(PCM_PATH, "wb");
-    if (!s_f && !s_ram) s_ram = malloc(RAM_MAX);
-    ESP_LOGI(TAG, "record to %s", s_f ? "SD" : s_ram ? "RAM (48KB cap)" : "nowhere");
+    ESP_LOGI(TAG, "record to %s", s_f ? "SD" : "RAM (48KB cap, allocated on first sample)");
 }
 
 void audio_rec_put(const uint8_t *p, size_t n)
 {
+    if (!s_f && !s_ram) s_ram = malloc(RAM_MAX);   /* sau bắt tay TLS (đỉnh RAM) */
     for (size_t i = 0; i < n; i++) {
         s_chunk[s_cn++] = p[i];
         if (s_cn == sizeof(s_chunk)) flush_chunk();
@@ -99,5 +99,7 @@ void audio_play(void)
     vTaskDelay(pdMS_TO_TICKS(100));
     i2s_driver_uninstall(I2S_NUM_0);
     if (f) fclose(f);
+    free(s_ram);
+    s_ram = NULL;
     ESP_LOGI(TAG, "played %u samples (%u ms)", (unsigned)s_len, (unsigned)(s_len * 1000 / AUDIO_RATE));
 }

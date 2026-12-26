@@ -46,8 +46,7 @@ static esp_err_t send_escaped(emit_t em, void *cx, const char *s)
 
 static esp_err_t status_block(emit_t em, void *cx)
 {
-    char k[8], ssid[33], m[96], ip[16], b[400];
-    settings_get("key", k, sizeof(k));
+    char ssid[33], m[96], ip[16], b[400];
     settings_get("ssid", ssid, sizeof(ssid));
     settings_get("model", m, sizeof(m));
     net_ip(ip, sizeof(ip));
@@ -55,7 +54,7 @@ static esp_err_t status_block(emit_t em, void *cx)
     E(em(cx, b));
     E(send_escaped(em, cx, ssid));
     snprintf(b, sizeof(b), ")<br>IP: <b>%s</b>%s<br>API key: %s<br>Model: %s<br>Free heap: %u (min %u)<br><br>Answer:\n",
-             ip, net_ready() ? " (open http://this-ip/ from your home Wi-Fi)" : "", *k ? "set" : "<b>missing</b>",
+             ip, net_ready() ? " (open http://this-ip/ from your home Wi-Fi)" : "", settings_has("key") ? "set" : "<b>missing</b>",
              *m ? m : "(auto)", (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size());
     E(em(cx, b));
     gemini_answer(s_ans, sizeof(s_ans));

@@ -86,7 +86,7 @@ static void fir_init(void)
 }
 
 static struct {
-    char win[24];
+    char win[40];
     int st;              /* 0 tìm từ khoá, 1 chờ ", 2 base64, 3 chuỗi text */
     uint8_t q[4]; int qn;
     uint8_t lo; bool has_lo;
@@ -189,7 +189,7 @@ static void parse(const char *d, int len)
         if (c == ' ' || c == '\n' || c == '\r') continue;
         P.win[w] = c; P.win[w + 1] = 0;
         if (win_ends("\"data\":")) { P.st = 1; P.qn = 0; }
-        else if (win_ends("\"text\":")) { P.st = 1; P.qn = 3; }
+        else if (win_ends("\"outputTranscription\":{\"text\":")) { P.st = 1; P.qn = 3; }
         else if (win_ends("\"setupComplete\"")) s_ready = true;
         else if (win_ends("\"turnComplete\"")) { ob_flush(); s_done = true; }
         else if (win_ends("\"error\"")) ESP_LOGW(TAG, "server error: %.*s", len - i > 200 ? 200 : len - i, d + i);
@@ -198,40 +198,61 @@ static void parse(const char *d, int len)
 }
 
 /* ---------- tìm model hỗ trợ Live ---------- */
-static bool discover_model(const char *key, char *out, size_t n)
+#define NCAND 8
+static char s_cand[NCAND][88];
+static int s_ncand;
+
+/* Đọc danh sách model theo luồng: chỉ tính bidiGenerateContent nằm trong supportedGenerationMethods của
+ * chính model hiện tại ("name" xuất hiện trước). Xếp hạng: native-audio > live > còn lại. */
+static bool discover_models(const char *key)
 {
     char url[200];
     snprintf(url, sizeof(url), "https://" HOST "/v1beta/models?pageSize=1000&key=%s", key);
     esp_http_client_config_t c = { .url = url, .crt_bundle_attach = esp_crt_bundle_attach, .timeout_ms = 15000, .buffer_size = 1024 };
     esp_http_client_handle_t h = esp_http_client_init(&c);
+    s_ncand = 0;
     if (esp_http_client_open(h, 0) != ESP_OK) { esp_http_client_cleanup(h); return false; }
     esp_http_client_fetch_headers(h);
     int code = esp_http_client_get_status_code(h);
-    char buf[512], cur[88] = "", best[88] = "", win[24] = "";
-    int best_score = -1, cap = -1, r;
+    static struct { char n[88]; int sc; } cs[NCAND];
+    int ncs = 0;
+    char buf[512], cur[88] = "", win[40] = "";
+    int cap = -1, r;
+    bool inmeth = false;
     while ((r = esp_http_client_read(h, buf, sizeof(buf))) > 0) {
         for (int i = 0; i < r; i++) {
             char ch = buf[i];
             if (cap >= 0) {
-                if (ch == '"' || cap == (int)sizeof(cur) - 1) { cur[cap] = 0; cap = -1; }
+                if (ch == '"' || cap == (int)sizeof(cur) - 1) { cur[cap] = 0; cap = -1; inmeth = false; }
                 else cur[cap++] = ch;
                 continue;
             }
+            if (ch == ' ' || ch == '\n' || ch == '\r') continue;
             size_t w = strlen(win);
             if (w == sizeof(win) - 1) { memmove(win, win + 1, w); w--; }
             win[w] = ch; win[w + 1] = 0;
-            if (w + 1 >= 16 && !memcmp(win + w + 1 - 16, "\"name\": \"models/", 16)) cap = 0;
-            if (w + 1 >= 19 && !memcmp(win + w + 1 - 19, "bidiGenerateContent", 19) && *cur) {
-                int score = strstr(cur, "native-audio") ? 3 : strstr(cur, "live") ? 2 : 1;
-                if (score > best_score) { best_score = score; strncpy(best, cur, sizeof(best) - 1); }
+            w++;
+            if (w >= 15 && !memcmp(win + w - 15, "\"name\":\"models/", 15)) cap = 0;
+            else if (w >= 29 && !memcmp(win + w - 29, "supportedGenerationMethods\":[", 29 - 3)) inmeth = true;
+            else if (ch == ']') inmeth = false;
+            else if (inmeth && *cur && w >= 20 && !memcmp(win + w - 20, "bidiGenerateContent\"", 20)) {
+                int sc = strstr(cur, "native-audio") ? 3 : strstr(cur, "live") ? 2 : 1;
+                if (ncs < NCAND) { strncpy(cs[ncs].n, cur, 87); cs[ncs++].sc = sc; }
+                else {                         /* thay phần tử điểm thấp nhất nếu tốt hơn */
+                    int lo = 0;
+                    for (int j = 1; j < NCAND; j++) if (cs[j].sc < cs[lo].sc) lo = j;
+                    if (sc > cs[lo].sc) { strncpy(cs[lo].n, cur, 87); cs[lo].sc = sc; }
+                }
             }
         }
     }
     esp_http_client_cleanup(h);
     if (code != 200) { ESP_LOGE(TAG, "list models HTTP %d (bad key?)", code); return false; }
-    if (best_score < 0) { ESP_LOGE(TAG, "no Live model found"); return false; }
-    snprintf(out, n, "models/%s", best);
-    return true;
+    for (int sc = 3; sc >= 1; sc--)
+        for (int j = 0; j < ncs; j++)
+            if (cs[j].sc == sc && s_ncand < NCAND) snprintf(s_cand[s_ncand++], 88, "models/%s", cs[j].n);
+    for (int j = 0; j < s_ncand; j++) ESP_LOGI(TAG, "candidate %d: %s", j, s_cand[j]);
+    return s_ncand > 0;
 }
 
 /* ---------- phiên WebSocket ---------- */
@@ -296,20 +317,10 @@ static bool wait_flag(volatile bool *f, int ms)
     return *f;
 }
 
-static void run_question(void)
+/* 0 = xong, 1 = setup bị từ chối (thử model khác), 2 = lỗi khác */
+static int session(const char *key, const char *model, bool save)
 {
-    static char key[64], model[96], uri[200], js[700], qe[640];
-    s_ans_len = 0; s_ans[0] = 0; s_seq++;
-    settings_get("key", key, sizeof(key));
-    if (!*key) { set_status("No API key"); return; }
-    if (!net_ready()) { set_status("No Wi-Fi"); return; }
-    settings_get("model", model, sizeof(model));
-    if (!*model) {
-        set_status("Finding model");
-        if (!discover_model(key, model, sizeof(model))) { set_status("Error: model list (key?)"); return; }
-        ESP_LOGI(TAG, "model %s", model);
-        settings_set("model", model);
-    }
+    static char uri[200], js[700], qe[640];
     s_ready = s_done = s_err = false;
     memset(&P, 0, sizeof(P));
     s_rx = 0;
@@ -330,7 +341,7 @@ static void run_question(void)
     ulTaskNotifyTake(pdTRUE, 0);
     esp_websocket_client_start(s_ws);
     if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(15000))) {
-        set_status("Error: connect"); session_stop(); audio_rec_end(); return;
+        set_status("Error: connect"); session_stop(); audio_rec_end(); return 2;
     }
     heap_log("ws up");
     int n = snprintf(js, sizeof(js),
@@ -338,8 +349,9 @@ static void run_question(void)
         "\"outputAudioTranscription\":{},\"systemInstruction\":{\"parts\":[{\"text\":\"%s\"}]}}}", model, PROMPT);
     esp_websocket_client_send_text(s_ws, js, n, pdMS_TO_TICKS(3000));
     if (!wait_flag(&s_ready, 15000)) {
-        set_status("Error: setup (model?)"); session_stop(); audio_rec_end(); return;
+        ESP_LOGW(TAG, "setup failed for %s", model); session_stop(); audio_rec_end(); return 1;
     }
+    if (save) settings_set("model", model);
     json_esc(qe, sizeof(qe), s_q);
     n = snprintf(js, sizeof(js),
         "{\"clientContent\":{\"turns\":[{\"role\":\"user\",\"parts\":[{\"text\":\"%s\"}]}],\"turnComplete\":true}}", qe);
@@ -351,13 +363,39 @@ static void run_question(void)
     session_stop();
     size_t bytes = audio_rec_end();
     ESP_LOGI(TAG, "rx %u B, text %u chars, audio %u samples", (unsigned)s_rx, (unsigned)s_ans_len, (unsigned)bytes);
-    if (!ok && !s_ans_len) { set_status("Error: no answer"); return; }
+    if (!ok && !s_ans_len) { set_status("Error: no answer"); return 2; }
     if (bytes) {
         set_status("Speaking");
         heap_log("play");
         audio_play();
     }
     set_status("Done");
+    return 0;
+}
+
+static void run_question(void)
+{
+    static char key[64], model[96];
+    s_ans_len = 0; s_ans[0] = 0; s_seq++;
+    settings_get("key", key, sizeof(key));
+    if (!*key) { set_status("No API key"); return; }
+    if (!net_ready()) { set_status("No Wi-Fi"); return; }
+    settings_get("model", model, sizeof(model));
+    int r = 1;
+    if (*model) {
+        r = session(key, model, false);
+        if (r == 0) { set_status("Done"); return; }
+    }
+    if (r != 1) return;
+    set_status("Finding model");
+    if (!discover_models(key)) { set_status("Error: model list (key?)"); return; }
+    for (int i = 0; i < s_ncand; i++) {
+        if (!strcmp(s_cand[i], model)) continue;
+        ESP_LOGI(TAG, "trying %s", s_cand[i]);
+        r = session(key, s_cand[i], true);
+        if (r != 1) return;
+    }
+    set_status("Error: no usable model");
 }
 
 static void gemini_task(void *arg)

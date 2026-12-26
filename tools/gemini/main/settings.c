@@ -40,6 +40,18 @@ void settings_set(const char *k, const char *v)
     }
 }
 
+bool settings_has(const char *k)
+{
+    nvs_handle_t h;
+    size_t len = 0;
+    bool ok = false;
+    if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
+        ok = nvs_get_str(h, k, NULL, &len) == ESP_OK && len > 1;
+        nvs_close(h);
+    }
+    return ok;
+}
+
 static void print_status(void)
 {
     char k[64], s[33], m[96], ip[16];
