@@ -165,8 +165,15 @@ code{background:var(--line);padding:0 4px;border-radius:4px;font-size:13px}
 <tr><td>gemini: rảnh khi phát tiếng</td><td>55 292</td><td>97 500</td><td></td></tr>
 <tr><td>gemini: heap min cả phiên (hỏi 1 câu dài)</td><td>15 224</td><td>54 844 (58 572 khi tắt heartbeat)</td><td></td></tr>
 <tr><td>launcher: heap rảnh sau khởi động</td><td>168 036</td><td>201 304</td><td>LVGL 24 KB + draw buffer 10 dòng</td></tr>
-<tr><td>LVGL pool dùng tối đa (24 KB cấp)</td><td colspan=3>gemini 4,1 KB · sysmon 7,7 KB · comm 6,9 KB · nav 2,8 KB</td></tr>
+<tr><td colspan=4><b>Đợt 2 · tinh chỉnh LVGL</b> (<code>sdkconfig.defaults</code>, không sửa managed_components)</td></tr>
+<tr><td>gemini: heap rảnh lúc rảnh</td><td>102 296</td><td>119 580</td><td><code>LV_MEM_CUSTOM=y</code> (LVGL dùng heap hệ thống, hết pool tĩnh 24 KB; pool dùng thật chỉ 3–8 KB)</td></tr>
+<tr><td>gemini: rảnh thấp nhất khi TLS/WS</td><td>70 688</td><td>87 736</td><td></td></tr>
+<tr><td>gemini: rảnh khi phát tiếng</td><td>97 500</td><td>114 788</td><td></td></tr>
+<tr><td>gemini: heap min cả phiên</td><td>54 844</td><td>70 416</td><td></td></tr>
+<tr><td>launcher: heap rảnh sau khởi động</td><td>201 304</td><td>250 976</td><td>LV_MEM_CUSTOM + tắt widget</td></tr>
+<tr><td>Flash: gemini / comm / sysmon / nav / launcher (KB)</td><td>1185 / 485 / 490 / 726 / 356</td><td>1158 / 456 / 462 / 697 / 355</td><td>tắt 18 tính năng LVGL không dùng: animimg, calendar, colorwheel, imgbtn, led, menu, meter, span, spinbox, spinner, tileview, win, roller, slider, switch, table, canvas, snapshot (grep <code>lv_*_create</code> xác nhận không app nào dùng)</td></tr>
+<tr><td>LVGL dùng tối đa (đo ở pool 24 KB)</td><td colspan=3>gemini 4,1 KB · sysmon 7,7 KB · comm 6,9 KB · nav 2,8 KB</td></tr>
 </table>
 <p class="mut" style="margin:8px 0">Stack còn trống (high-water, byte; cấp → còn): lvgl 6144→3352 · gemini 8192→6008 (nay 4096 → 1912) · net 5120→2616 (nay 4096 → 1596) · httpd 8192→6320 (nay 5120 → 1920) · websocket 6144→1948 (giữ) · cydlink 4096→3112 · tiT 1952 · wifi 4172.</p>
-<p class="mut" style="margin:8px 0">Đã làm: <code>CONFIG_LV_MEM_SIZE_KILOBYTES=24</code>, <code>CYD_UI_DRAW_LINES=10</code> (Kconfig cyd_ui), Wi-Fi dynamic RX/TX 8/8 + AMPDU tắt, một bộ đệm câu trả lời có mutex (trước 3 bản ~9 KB), heartbeat gemini sau <code>CONFIG_GEMINI_HEARTBEAT</code> (mặc định tắt), <code>CONFIG_CYD_UI_MEMLOG</code> để đo pool LVGL, WS rx buffer 2→4 KB: câu trả lời dài (1 MB rx, 15 s tiếng) không còn <code>Error read data</code>. Chưa giảm stack lvgl (dùng chung launcher).</p></div>
+<p class="mut" style="margin:8px 0">Đã làm: <code>CONFIG_LV_MEM_SIZE_KILOBYTES=24</code>, <code>CYD_UI_DRAW_LINES=10</code> (Kconfig cyd_ui), Wi-Fi dynamic RX/TX 8/8 + AMPDU tắt, một bộ đệm câu trả lời có mutex (trước 3 bản ~9 KB), heartbeat gemini sau <code>CONFIG_GEMINI_HEARTBEAT</code> (mặc định tắt), <code>CONFIG_CYD_UI_MEMLOG</code> để đo pool LVGL, WS rx buffer 2→4 KB: câu trả lời dài (1 MB rx, 15 s tiếng) không còn <code>Error read data</code>. Chưa giảm stack lvgl (dùng chung launcher). <code>LV_LAYER_SIMPLE_BUF_SIZE</code> 24→8 KB (chỉ cấp tạm khi vẽ lớp opacity/transform). Không làm: huỷ/tạo lại màn Wi-Fi + bàn phím (tiết kiệm &lt; 4 KB, thêm độ phức tạp); theme phẳng (chưa đo được lợi). Font nằm trong flash, <code>LV_FONT_FMT_TXT_LARGE</code> vẫn tắt. Với <code>LV_MEM_CUSTOM</code> thì <code>lv_mem_monitor</code> không còn số liệu.</p></div>
 </main></body></html>

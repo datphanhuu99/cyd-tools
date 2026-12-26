@@ -240,3 +240,6 @@ Lúc đó (hoặc khi thiếu API key) tool phát AP mở `CYD-Gemini`: nối đ
 | launcher heap sau khởi động | 168 KB | 201 KB |
 Đòn bẩy: LVGL pool 40→24 KB (dùng tối đa: gemini 4,1 · sysmon 7,7 · comm 6,9 · nav 2,8 KB), draw buffer 2×20→2×10 dòng (`CYD_UI_DRAW_LINES`),
 Wi-Fi dynamic RX/TX 16→8, một bộ đệm câu trả lời, stack gemini/net/httpd nhỏ lại. Đo lại: `CONFIG_CYD_UI_MEMLOG=y`, `CONFIG_GEMINI_HEARTBEAT=y` (log heap + stack mỗi 2 s).
+
+Đợt 2 (LVGL): `LV_MEM_CUSTOM=y` (LVGL dùng heap hệ thống), tắt 18 widget/tính năng không dùng, `LV_LAYER_SIMPLE_BUF_SIZE=8192`.
+gemini heap rảnh 102→120 KB, min cả phiên 55→70 KB; launcher 201→251 KB; bin gemini 1185→1158 KB, nav 726→697 KB.
