@@ -243,3 +243,7 @@ Wi-Fi dynamic RX/TX 16→8, một bộ đệm câu trả lời, stack gemini/net
 
 Đợt 2 (LVGL): `LV_MEM_CUSTOM=y` (LVGL dùng heap hệ thống), tắt 18 widget/tính năng không dùng, `LV_LAYER_SIMPLE_BUF_SIZE=8192`.
 gemini heap rảnh 102→120 KB, min cả phiên 55→70 KB; launcher 201→251 KB; bin gemini 1185→1158 KB, nav 726→697 KB.
+
+Đợt 3 (an toàn + flash): bin launcher 332 · comm 433 · sysmon 435 · nav 663 · gemini 1018 KB; gemini DRAM tĩnh 52 KB, IRAM tĩnh 87 KB.
+Bảo vệ heap (`cyd_heap_ok`, callback lỗi cấp phát, "Low memory"), TWDT 20 s có panic, log lý do reset. Hồ sơ chẩn đoán: `idf -C <app> -B <app>/build-debug -DCYD_DEBUG=1 build` (xoá `<app>/sdkconfig` trước và sau).
+Soak 32 câu hỏi liên tiếp: 32/32 đúng, heap rảnh 148→146 KB (phẳng), khối lớn nhất không đổi.
