@@ -14,7 +14,8 @@ Mở cổng với DTR = RTS = True (cả hai bật = mạch auto-reset không k�
 Luồng của `scripts/sysmon-host.py`: ping → `PONG sysmon`: gửi số liệu; `PONG` (launcher): `CYDLS`, thiếu
 `sysmon.bin` thì `CYDPUT`, rồi `CYDRUN sysmon.bin` và ping lại; `PONG <khác>`: `CYDBOOT` rồi như launcher.
 Khi đang gửi: cứ 5 dòng thì ping một lần; không thấy `PONG sysmon`, hoặc thấy `CYDL READY` / `rst:` (board vừa
-khởi động lại) → làm lại từ đầu.
+khởi động lại) → chỉ ping chờ: việc tự chuyển sang sysmon chỉ làm một lần khi vừa mở cổng (cắm cáp), để người dùng
+về menu launcher được; họ mở lại sysmon trên màn thì host gửi tiếp.
 
 ## Dòng số liệu
 Một dòng mỗi chu kỳ (mặc định 1 s), kết thúc `\n`, tối đa 1023 byte (dài hơn bị cắt → JSON lỗi → bỏ):

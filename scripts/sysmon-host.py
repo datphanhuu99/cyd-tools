@@ -8,7 +8,8 @@
 
 Cần: pip install pyserial (psutil không cần: đọc /proc, /sys, nvidia-smi).
 Board đang ở launcher -> CYDRUN sysmon.bin (chưa có trên thẻ thì đẩy --bin lên);
-đang ở tool khác có link -> CYDBOOT rồi như trên. Board reset / rút cáp -> tự nối lại.
+đang ở tool khác có link -> CYDBOOT rồi như trên. Chỉ tự chuyển MỘT lần khi vừa mở cổng (cắm cáp):
+board rời sysmon sau đó (về menu launcher, reset) thì chỉ chờ, người dùng tự mở lại sysmon mới gửi tiếp.
 Giao thức: docs/sysmon-protocol.md
 """
 
@@ -292,12 +293,16 @@ def ensure_sysmon(link, a):
     for _ in range(4):
         who = link.ping(15)
         if who is None:
-            print("Board không trả lời CYDPING (đang chạy tool không bật link? giữ BOOT để về launcher)")
+            if not a.no_switch:
+                print("Board không trả lời CYDPING (đang chạy tool không bật link? giữ BOOT để về launcher)")
             return False
         if who == "sysmon":
             return True
         if a.no_switch:
-            print(f"Board đang chạy {who or 'launcher'}, không phải sysmon (--no-switch)")
+            msg = f"Board đang chạy {who or 'launcher'}, chờ người dùng mở sysmon"
+            if msg != getattr(a, "_last", None):
+                print(msg)
+                a._last = msg
             return False
         if who:
             print(f"Board đang chạy {who} -> CYDBOOT về launcher")
@@ -382,7 +387,9 @@ def main():
             link.open()
             if ensure_sysmon(link, a):
                 print(f"Đang gửi lên {a.port} mỗi {a.interval:.1f} s (Ctrl+C để dừng)")
+                a._last = None
                 stream(link, st, a)
+                a.no_switch = True  # board đã rời sysmon: không ép lại, để người dùng dùng menu
             elif a.no_switch:
                 time.sleep(3)
         except (serial.SerialException, OSError) as e:
