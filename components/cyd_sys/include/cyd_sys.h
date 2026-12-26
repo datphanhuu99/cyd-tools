@@ -7,6 +7,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include "esp_err.h"
 #include "esp_partition.h"
 #include "cJSON.h"
@@ -25,6 +26,14 @@ const char *cyd_tool_name(void);
 bool cyd_is_launcher(void);
 
 bool cyd_sd_mounted(void);
+
+/* Bảo vệ heap: kiểm trước cấp phát lớn (TLS, bộ đệm âm thanh...). Còn đủ khối liên tục need_largest + reserve
+ * thì true; thiếu thì false, đặt cờ "low memory" (cyd_heap_low) và ghi log SD. Callback cấp phát lỗi của
+ * heap_caps cũng đặt cờ này và in dòng "CYDHEAP alloc fail ..." ra UART0. */
+bool cyd_heap_ok(size_t need_largest, size_t reserve);
+bool cyd_heap_low(void);
+void cyd_heap_clear(void);
+uint32_t cyd_heap_fail_count(void);
 /* Gốc /sd/config.json (NULL nếu không có). Không free. */
 cJSON *cyd_config(void);
 /* Đọc config: section "<tool>" rồi tới gốc. vd cyd_cfg_int("uart_baud", 115200) */

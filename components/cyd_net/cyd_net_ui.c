@@ -2,11 +2,13 @@
  * Phụ thuộc cyd_ui (LVGL). Mọi hàm gọi dưới cyd_lock hoặc trong callback/timer LVGL. */
 #include <string.h>
 #include "cyd_net.h"
+#include "cyd_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #define NAP 16
-static lv_obj_t *s_wf, *s_list, *s_title, *s_pw, *s_join, *s_foot, *s_kb, *s_ta;
+static lv_obj_t *s_wf, *s_list, *s_title, *s_pw, *s_join, *s_foot, *s_parent, *s_ta;
+static lv_obj_t *(*s_get_kb)(void);
 static void (*s_close)(void);
 static char s_ssid[33];
 static volatile bool s_busy, s_done;
@@ -35,20 +37,18 @@ static void do_scan(void)
     xTaskCreate(scan_task, "wfscan", 4096, NULL, 3, NULL);
 }
 
+static void build(void);
+
 void cyd_net_ui_show(bool on)
 {
     if (!on) {
-        lv_obj_add_flag(s_wf, LV_OBJ_FLAG_HIDDEN);
-        if (s_kb) lv_keyboard_set_textarea(s_kb, s_ta);
-        if (s_close) s_close();
+        if (s_wf) { lv_obj_del(s_wf); s_wf = NULL; }   /* huỷ hẳn: trả RAM */
+        if (s_close) s_close();                        /* gọi sau khi huỷ: tool dựng lại bố cục / bàn phím */
         return;
     }
-    lv_obj_clear_flag(s_wf, LV_OBJ_FLAG_HIDDEN);
-    if (s_kb) lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(s_list, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(s_foot, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(s_pw, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(s_join, LV_OBJ_FLAG_HIDDEN);
+    if (s_wf) return;
+    if (!cyd_heap_ok(6 * 1024, 16 * 1024)) return;
+    build();
     s_ssid[0] = 0;
     do_scan();
 }
@@ -63,9 +63,13 @@ static void pick_cb(lv_event_t *e)
     lv_obj_clear_flag(s_pw, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(s_join, LV_OBJ_FLAG_HIDDEN);
     lv_textarea_set_text(s_pw, "");
-    if (s_kb) {
-        lv_keyboard_set_textarea(s_kb, s_pw);
-        lv_obj_clear_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
+    if (s_get_kb) {
+        lv_obj_t *kb = s_get_kb();     /* tool tạo bàn phím theo nhu cầu */
+        if (kb) {
+            lv_keyboard_set_textarea(kb, s_pw);
+            lv_obj_clear_flag(kb, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(kb);
+        }
     }
 }
 
@@ -99,9 +103,10 @@ lv_obj_t *cyd_net_ui_button(lv_obj_t *parent, int x, int y, int w, int h)
 
 static void tick_cb(lv_timer_t *t)
 {
+    if (!s_parent) return;
     if (cyd_net_setup_needed() && !s_auto_done) { s_auto_done = true; cyd_net_ui_show(true); }
     if (!cyd_net_setup_needed()) s_auto_done = false;
-    if (s_done) {
+    if (s_done && s_wf) {
         s_done = false;
         lv_obj_clean(s_list);
         for (int i = 0; i < s_nap; i++) {
@@ -114,21 +119,22 @@ static void tick_cb(lv_timer_t *t)
         if (!s_nap) lv_list_add_text(s_list, "No networks found");
         lv_label_set_text(s_title, "Select network");
     }
-    if (!lv_obj_has_flag(s_wf, LV_OBJ_FLAG_HIDDEN)) {
+    if (s_wf) {
         if (cyd_net_ap_active()) lv_label_set_text(s_foot, "AP open: join it, then http://192.168.4.1/");
         else lv_label_set_text(s_foot, cyd_net_status());
     }
 }
 
-void cyd_net_ui_bind_keyboard(lv_obj_t *kb, lv_obj_t *ta_restore, void (*on_close)(void))
+void cyd_net_ui_bind_keyboard(lv_obj_t *(*get_kb)(void), lv_obj_t *ta_restore, void (*on_close)(void))
 {
-    s_kb = kb;
+    s_get_kb = get_kb;
     s_ta = ta_restore;
     s_close = on_close;
 }
 
-lv_obj_t *cyd_net_ui_create(lv_obj_t *parent)
+static void build(void)
 {
+    lv_obj_t *parent = s_parent;
     s_wf = lv_obj_create(parent);
     lv_obj_set_size(s_wf, 320, 240);
     lv_obj_set_pos(s_wf, 0, 0);
@@ -153,7 +159,14 @@ lv_obj_t *cyd_net_ui_create(lv_obj_t *parent)
     lv_obj_set_pos(s_pw, 4, 38);
     lv_obj_set_size(s_pw, 248, 40);
     s_join = mkbtn(s_wf, "Join", 256, 38, 60, 40, join_cb);
-    lv_obj_add_flag(s_wf, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_pw, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_join, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* Chỉ ghi nhớ parent + tạo timer; màn được dựng khi mở và huỷ khi đóng. */
+lv_obj_t *cyd_net_ui_create(lv_obj_t *parent)
+{
+    s_parent = parent;
     lv_timer_create(tick_cb, 250, NULL);
-    return s_wf;
+    return NULL;
 }

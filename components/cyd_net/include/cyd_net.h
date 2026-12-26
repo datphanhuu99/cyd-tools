@@ -62,10 +62,10 @@ bool cyd_web_field(const char *name, char *out, size_t n);   /* trường từ b
 esp_err_t cyd_web_redirect(httpd_req_t *r, const char *to);
 
 /* ---- màn LVGL chọn Wi-Fi (gọi dưới cyd_lock hoặc trong callback LVGL) ---- */
-/* Tạo màn (ẩn) trên parent; phải tạo TRƯỚC bàn phím để bàn phím nằm trên. */
+/* Ghi nhớ parent; màn chọn Wi-Fi được dựng khi mở và HUỶ khi đóng (không giữ RAM lúc không dùng). */
 lv_obj_t *cyd_net_ui_create(lv_obj_t *parent);
-/* Bàn phím dùng chung; ta_restore: ô nhập gắn lại khi đóng; on_close: gọi khi màn đóng (vd bố cục lại). */
-void cyd_net_ui_bind_keyboard(lv_obj_t *kb, lv_obj_t *ta_restore, void (*on_close)(void));
+/* get_kb: tool trả bàn phím (tạo nếu chưa có); on_close: gọi khi màn đóng (tool bố cục lại, huỷ bàn phím). */
+void cyd_net_ui_bind_keyboard(lv_obj_t *(*get_kb)(void), lv_obj_t *ta_restore, void (*on_close)(void));
 void cyd_net_ui_show(bool on);
 lv_obj_t *cyd_net_ui_button(lv_obj_t *parent, int x, int y, int w, int h);   /* nút "WiFi" mở màn này */
 

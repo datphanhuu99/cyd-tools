@@ -7,7 +7,9 @@
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_task_wdt.h"
 #include "esp_wifi.h"
+#include "cyd_sys.h"
 #include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
@@ -96,6 +98,7 @@ static void dns_task(void *arg);
 static void ap_set(bool on)
 {
     if (on == s_ap) return;
+    if (on && !cyd_heap_ok(12 * 1024, 16 * 1024)) return;   /* AP + httpd: thiếu RAM thì không bật */
     if (on) {
         wifi_config_t ap = { 0 };
         strcpy((char *)ap.ap.ssid, S.ap_ssid);
@@ -196,7 +199,10 @@ static bool try_connect(void)
     apply_ip();
     snprintf(s_stat, sizeof(s_stat), "Connecting %.28s", list[pick].ssid);
     esp_wifi_connect();
-    if (xEventGroupWaitBits(s_ev, GOT_IP, pdFALSE, pdTRUE, pdMS_TO_TICKS(15000)) & GOT_IP) return true;
+    for (int i = 0; i < 15; i++) {
+        esp_task_wdt_reset();
+        if (xEventGroupWaitBits(s_ev, GOT_IP, pdFALSE, pdTRUE, pdMS_TO_TICKS(1000)) & GOT_IP) return true;
+    }
     esp_wifi_disconnect();
     snprintf(s_stat, sizeof(s_stat), "Wi-Fi failed");
     return false;
@@ -205,7 +211,9 @@ static bool try_connect(void)
 static void net_task(void *arg)
 {
     int fails = 0;
+    esp_task_wdt_add(NULL);
     for (;;) {
+        esp_task_wdt_reset();
         if (!cyd_net_ready()) {
             s_reconnect = false;
             if (try_connect()) {
@@ -215,7 +223,7 @@ static void net_task(void *arg)
                 char ssid[33];
                 cyd_set_get(S.ns, "ssid", ssid, sizeof(ssid));
                 if (!*ssid || ++fails >= 2) { s_setup = true; ap_set(true); }
-                if (!s_reconnect) vTaskDelay(pdMS_TO_TICKS(*ssid ? 5000 : 3000));
+                if (!s_reconnect) { for (int i = 0; i < (*ssid ? 5 : 3); i++) { esp_task_wdt_reset(); vTaskDelay(pdMS_TO_TICKS(1000)); } }
             }
         } else {
             char ip[16];

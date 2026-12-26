@@ -7,6 +7,7 @@
 #include "cyd_bsp.h"
 #include "cyd_sys.h"
 #include "driver/gpio.h"
+#include "esp_heap_caps.h"
 #include "driver/i2s.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -15,10 +16,10 @@
 #define TAG "cyd_audio"
 #define DEF_PATH CYD_SD_MOUNT "/audio.pcm"
 static char s_path[64] = DEF_PATH;
-#define CYD_AUDIO_RAM_MAX (48 * 1024)
 
 static FILE *s_f;
 static uint8_t *s_ram;
+static size_t s_ram_cap;
 static size_t s_len;
 static uint8_t s_chunk[256];
 static size_t s_cn;
@@ -28,7 +29,7 @@ static void flush_chunk(void)
     if (!s_cn) return;
     if (s_f) {
         if (fwrite(s_chunk, 1, s_cn, s_f) == s_cn) s_len += s_cn;
-    } else if (s_ram && s_len + s_cn <= CYD_AUDIO_RAM_MAX) {
+    } else if (s_ram && s_len + s_cn <= s_ram_cap) {
         memcpy(s_ram + s_len, s_chunk, s_cn);
         s_len += s_cn;
     }
@@ -46,7 +47,11 @@ void cyd_audio_rec_begin(const char *path)
 
 void cyd_audio_rec_put(const uint8_t *p, size_t n)
 {
-    if (!s_f && !s_ram) s_ram = malloc(CYD_AUDIO_RAM_MAX);   /* sau bắt tay TLS (đỉnh RAM) */
+    if (!s_f && !s_ram) {            /* co lại theo khối liên tục còn lại (dự phòng 8 KB), không thì không ghi */
+        size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+        s_ram_cap = big >= CYD_AUDIO_RAM_MAX + 8192 ? CYD_AUDIO_RAM_MAX : big >= 24 * 1024 + 8192 ? 24 * 1024 : 0;
+        if (s_ram_cap) s_ram = malloc(s_ram_cap);
+    }   /* sau bắt tay TLS (đỉnh RAM) */
     for (size_t i = 0; i < n; i++) {
         s_chunk[s_cn++] = p[i];
         if (s_cn == sizeof(s_chunk)) flush_chunk();

@@ -17,6 +17,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
+#include "esp_heap_caps.h"
+#include "esp_rom_sys.h"
 #include "sdmmc_cmd.h"
 
 #ifndef CYD_SD_KHZ
@@ -186,6 +188,49 @@ void cyd_log_flush(void)
 
 const char *cyd_log_path(void) { return s_log_path; }
 
+/* ---- bảo vệ heap ---- */
+static volatile int64_t s_low_until;   /* cờ tự hết sau 8 s */
+static volatile uint32_t s_fail_count;
+
+/* Gọi trong ngữ cảnh cấp phát (có thể ở task bất kỳ): chỉ in bằng ROM printf, không cấp phát. */
+static void failed_alloc_cb(size_t size, uint32_t caps, const char *func)
+{
+    s_low_until = esp_timer_get_time() + 8000000;
+    s_fail_count++;
+    esp_rom_printf("CYDHEAP alloc fail: %u bytes caps 0x%x in %s (free %u largest %u)\n", (unsigned)size, (unsigned)caps,
+                   func ? func : "?", (unsigned)esp_get_free_heap_size(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+}
+
+bool cyd_heap_low(void) { return esp_timer_get_time() < s_low_until; }
+void cyd_heap_clear(void) { s_low_until = 0; }
+uint32_t cyd_heap_fail_count(void) { return s_fail_count; }
+
+bool cyd_heap_ok(size_t need_largest, size_t reserve)
+{
+    size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    if (big >= need_largest + reserve) return true;
+    s_low_until = esp_timer_get_time() + 8000000;
+    cyd_log_printf("low memory: need %u+%u, largest %u, free %u", (unsigned)need_largest, (unsigned)reserve, (unsigned)big,
+                   (unsigned)esp_get_free_heap_size());
+    return false;
+}
+
+static const char *reset_name(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_SW: return "sw";
+    case ESP_RST_PANIC: return "PANIC";
+    case ESP_RST_INT_WDT: return "INT_WDT";
+    case ESP_RST_TASK_WDT: return "TASK_WDT";
+    case ESP_RST_WDT: return "WDT";
+    case ESP_RST_BROWNOUT: return "BROWNOUT";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_EXT: return "ext";
+    default: return "other";
+    }
+}
+
 static void stable_cb(void *arg) { s_boot_count = 0; } /* chạy ổn 10 s -> reset bộ đếm */
 
 static void check_escape(void)
@@ -245,6 +290,9 @@ esp_err_t cyd_sys_init(const char *tool_name)
     sd_mount();
     cfg_load();
     log_open();
-    cyd_log_printf("%s start, reset=%d", tool_name, esp_reset_reason());
+    heap_caps_register_failed_alloc_callback(failed_alloc_cb);
+    ESP_LOGW(TAG, "reset reason: %s (%d)", reset_name(esp_reset_reason()), (int)esp_reset_reason());
+    cyd_log_printf("%s start, reset=%s(%d), free heap %u", tool_name, reset_name(esp_reset_reason()), (int)esp_reset_reason(),
+                   (unsigned)esp_get_free_heap_size());
     return ESP_OK;
 }
