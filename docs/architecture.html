@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>cyd-tools — kiến trúc</title>
+<style>
+:root{--bg:#0f1115;--card:#171a21;--line:#2a2f3a;--tx:#e6e8ee;--mut:#9aa3b2;--hw:#6b7280;--bsp:#0ea5e9;--sys:#22c55e;--ui:#a855f7;--fw:#f59e0b;--link:#ef4444;--app:#3b82f6;--new:#14b8a6}
+@media (prefers-color-scheme:light){:root{--bg:#f6f7f9;--card:#fff;--line:#d9dde4;--tx:#1b1f27;--mut:#5b6472}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+main{max-width:1100px;margin:auto;padding:24px}h1{margin:0 0 4px}h2{margin:32px 0 12px;font-size:19px}
+.mut{color:var(--mut)}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px}
+nav a{color:var(--mut);margin-right:14px;text-decoration:none}nav a:hover{color:var(--tx)}
+/* flash bar */
+.flash{display:flex;height:64px;border-radius:8px;overflow:hidden;border:1px solid var(--line)}
+.flash div{display:flex;flex-direction:column;justify-content:center;padding:0 8px;font-size:12px;color:#fff;border-right:1px solid rgba(0,0,0,.25);overflow:hidden;white-space:nowrap}
+.flash b{font-size:13px}
+table{border-collapse:collapse;width:100%;font-size:14px}td,th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left}th{color:var(--mut);font-weight:600}
+/* layers */
+.layer{display:grid;grid-template-columns:120px 1fr;gap:12px;align-items:stretch;margin-bottom:8px}
+.lname{font-size:12px;color:var(--mut);display:flex;align-items:center}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.box{flex:1;min-width:150px;border-radius:8px;padding:10px 12px;border:2px solid;background:color-mix(in srgb,currentColor 10%,transparent)}
+.box h4{margin:0 0 4px;font-size:14px}.box p{margin:0;font-size:12px;color:var(--mut)}
+.box.warn{border-style:dashed}
+.c-app{color:var(--app)}.c-ui{color:var(--ui)}.c-fw{color:var(--fw)}.c-link{color:var(--link)}.c-sys{color:var(--sys)}.c-bsp{color:var(--bsp)}.c-hw{color:var(--hw)}.c-new{color:var(--new)}
+.box h4,.box p{color:var(--tx)}.box p{opacity:.75}
+.tag{display:inline-block;font-size:11px;padding:1px 6px;border-radius:99px;background:var(--line);margin:2px 2px 0 0;color:var(--tx)}
+.tag.bad{background:#7f1d1d;color:#fff}.tag.ok{background:#14532d;color:#fff}
+/* matrix */
+.m td{text-align:center}.m td:first-child{text-align:left}.y{color:#22c55e;font-weight:700}.n{color:var(--mut)}.x{color:#ef4444;font-weight:700}
+/* seq */
+.seq{display:grid;grid-template-columns:repeat(5,1fr);gap:0;font-size:13px}
+.seq .h{font-weight:600;text-align:center;padding:6px;border-bottom:2px solid var(--line)}
+.step{grid-column:1/-1;display:grid;grid-template-columns:repeat(5,1fr);align-items:center;min-height:34px}
+.arrow{position:relative;height:2px;background:var(--tx);margin:0 10%}
+.arrow::after{content:"";position:absolute;right:-2px;top:-5px;border:6px solid transparent;border-left-color:var(--tx)}
+.arrow.l::after{left:-2px;right:auto;border-left-color:transparent;border-right-color:var(--tx)}
+.lbl{font-size:12px;text-align:center;color:var(--mut)}
+ol li,ul li{margin:6px 0}.prio{font-weight:700}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:800px){.grid2{grid-template-columns:1fr}.seq{font-size:11px}}
+code{background:var(--line);padding:0 4px;border-radius:4px;font-size:13px}
+</style></head><body><main>
+<h1>cyd-tools: kiến trúc firmware</h1>
+<div class="mut">CYD ESP32-2432S028R · 4 MB flash · không PSRAM · ESP-IDF 4.4.8 + LVGL 8.3 · cập nhật 2026-12-27</div>
+<nav style="margin-top:10px"><a href="#flash">1. Bản đồ flash</a><a href="#layers">2. Các lớp</a><a href="#matrix">3. Tool dùng gì</a><a href="#flow">4. Luồng chạy tool</a><a href="#opt">5. Đề xuất tối ưu</a></nav>
+
+<h2 id="flash">1. Bản đồ flash (partitions.csv, chung cho mọi app)</h2>
+<div class="card">
+<div class="flash">
+ <div style="flex:1.2;background:#475569"><b>boot</b>0x1000</div>
+ <div style="flex:.6;background:#334155"><b>PT</b>0x8000</div>
+ <div style="flex:1.2;background:#16a34a"><b>nvs</b>16K</div>
+ <div style="flex:.8;background:#ca8a04"><b>otadata</b>8K</div>
+ <div style="flex:.6;background:#64748b"><b>phy</b></div>
+ <div style="flex:10;background:#7c3aed"><b>factory = launcher</b>1 MB · dùng 358 KB (35%)</div>
+ <div style="flex:29.5;background:#2563eb"><b>ota_0 = tool đang chạy</b>2.94 MB · gemini 1.19 MB (40%) lớn nhất</div>
+</div>
+<table style="margin-top:12px">
+<tr><th>Phân vùng</th><th>Offset</th><th>Kích thước</th><th>Ai ghi</th><th>Nội dung</th></tr>
+<tr><td>nvs</td><td>0x9000</td><td>16 KB</td><td>mọi app</td><td>hiệu chỉnh touch (<code>cyd_touch</code>), cài đặt từng tool (<code>comm</code>, <code>gemini</code>: Wi-Fi, key, model). Không bao giờ erase-flash.</td></tr>
+<tr><td>otadata</td><td>0xd000</td><td>8 KB</td><td>launcher / tool</td><td>chọn boot: có dữ liệu → ota_0; xoá → về factory (launcher)</td></tr>
+<tr><td>factory</td><td>0x10000</td><td>1 MB</td><td>esptool (một lần)</td><td>launcher: menu chọn tool, nhận file qua USB</td></tr>
+<tr><td>ota_0</td><td>0x110000</td><td>2.94 MB</td><td>launcher (từ /sd/fw/*.bin)</td><td>đúng một tool tại một thời điểm; trùng SHA thì không nạp lại</td></tr>
+<tr><td>thẻ SD</td><td>—</td><td>—</td><td>launcher, cyd-push.py</td><td><code>/sd/fw/*.bin</code> kho tool, <code>/sd/config.json</code> (màn, touch), log, <code>/sd/gemini.pcm</code></td></tr>
+</table>
+<p class="mut" style="margin:8px 0 0">Kích thước bin: launcher 358 KB · comm 481 KB · sysmon 490 KB · nav 726 KB · gemini 1161 KB.</p>
+</div>
+
+<h2 id="layers">2. Các lớp (phụ thuộc một chiều, từ trên gọi xuống)</h2>
+<div class="card">
+<div class="layer"><div class="lname">Ứng dụng<br>(app)</div><div class="row">
+ <div class="box c-app"><h4>launcher</h4><p>menu tool, nạp ota_0, CYDLS/PUT/RUN</p><span class="tag">factory</span></div>
+ <div class="box c-app"><h4>sysmon</h4><p>số liệu PC qua USB</p><span class="tag">ota_0</span></div>
+ <div class="box c-app"><h4>comm</h4><p>debug UART / slcan</p><span class="tag">ota_0</span></div>
+ <div class="box c-app"><h4>nav</h4><p>BLE từ app Android</p><span class="tag">ota_0</span></div>
+ <div class="box c-app warn"><h4>gemini</h4><p>Wi-Fi + Gemini Live, net/web/settings/audio tự viết riêng</p><span class="tag">ota_0</span><span class="tag bad">trùng code</span></div>
+</div></div>
+<div class="layer"><div class="lname">Giao thức USB</div><div class="row">
+ <div class="box c-link"><h4>cyd_link</h4><p>UART0 dòng lệnh: CYDPING / CYDBOOT / CYDPUT / CYDRUN, hook <code>cb.line</code> cho tool</p></div>
+</div></div>
+<div class="layer"><div class="lname">Kho firmware</div><div class="row">
+ <div class="box c-fw"><h4>cyd_fwstore</h4><p>liệt kê /sd/fw, SHA ota_0, nạp SD→ota_0, nhận file + CRC32</p></div>
+</div></div>
+<div class="layer"><div class="lname">Giao diện</div><div class="row">
+ <div class="box c-ui"><h4>cyd_ui (+LVGL)</h4><p><code>cyd_init()</code> = sys + màn + touch + LVGL task; <code>cyd_lock/unlock</code>, nút Launcher, hiệu chỉnh touch. Chỉ lớp này include LVGL.</p></div>
+</div></div>
+<div class="layer"><div class="lname">Hệ thống</div><div class="row">
+ <div class="box c-sys"><h4>cyd_sys</h4><p>NVS init, mount SD, config.json, log ra SD, <code>cyd_return_to_launcher()</code>, <code>cyd_boot_ota0()</code></p></div>
+</div></div>
+<div class="layer"><div class="lname">BSP</div><div class="row">
+ <div class="box c-bsp"><h4>cyd_bsp</h4><p>bảng chân, init LCD ILI9341, đọc touch thô (bit-bang), LED RGB</p><span class="tag bad">chưa có audio / chưa giữ chân dùng chung</span></div>
+</div></div>
+<div class="layer"><div class="lname">Phần cứng</div><div class="row">
+ <div class="box c-hw"><h4>ESP32 + ngoại vi</h4><p>LCD SPI2 (13/12/14/15/2, BL 21) · Touch XPT2046 (CLK <b>25</b>, 32, 39, 33, IRQ 36) · SD SPI3 (18/19/23/5) · Loa DAC <b>26</b> · LED 4/16/17 · BOOT 0</p><span class="tag bad">GPIO25 = touch CLK = DAC1</span></div>
+</div></div>
+</div>
+
+<h2 id="matrix">3. Tool dùng component nào</h2>
+<div class="card"><table class="m">
+<tr><th>App</th><th>cyd_bsp</th><th>cyd_sys</th><th>cyd_ui</th><th>cyd_fwstore</th><th>cyd_link</th><th>Wi-Fi</th><th>BT</th><th>NVS riêng</th></tr>
+<tr><td>launcher</td><td class="y">●</td><td class="y">●</td><td class="y">●</td><td class="y">●</td><td class="y">●</td><td class="n">–</td><td class="n">–</td><td class="n">–</td></tr>
+<tr><td>sysmon</td><td class="y">●</td><td class="y">●</td><td class="y">●</td><td class="y">● qua link</td><td class="y">●</td><td class="n">–</td><td class="n">–</td><td class="n">–</td></tr>
+<tr><td>comm</td><td class="y">●</td><td class="y">●</td><td class="y">●</td><td class="n">–</td><td class="x">✕</td><td class="n">–</td><td class="n">–</td><td class="y">comm</td></tr>
+<tr><td>nav</td><td class="y">●</td><td class="y">●</td><td class="y">●</td><td class="y">● qua link</td><td class="y">●</td><td class="n">–</td><td class="y">BLE</td><td class="n">–</td></tr>
+<tr><td>gemini</td><td class="y">●</td><td class="y">●</td><td class="y">●</td><td class="n">–</td><td class="x">✕</td><td class="y">STA+AP</td><td class="n">–</td><td class="y">gemini</td></tr>
+</table>
+<p class="mut" style="margin:8px 0 0">✕ = không có cyd_link: PC không CYDPING/CYDBOOT được, <code>sysmon-host.py</code>/<code>cyd-push.py</code> phải reset bằng esptool hoặc người dùng giữ BOOT.</p></div>
+
+<h2 id="flow">4. Luồng chạy một tool</h2>
+<div class="grid2">
+<div class="card"><b>Chọn tool trên màn / CYDRUN</b>
+<div class="seq" style="margin-top:8px">
+ <div class="h">Người dùng / PC</div><div class="h">launcher</div><div class="h">cyd_fwstore</div><div class="h">flash</div><div class="h">tool</div>
+ <div class="step"><div class="lbl">chạm / CYDRUN x.bin</div><div class="arrow" style="grid-column:1/3"></div></div>
+ <div class="step"><div></div><div class="lbl">is_loaded? (SHA)</div><div class="arrow" style="grid-column:2/4"></div></div>
+ <div class="step"><div></div><div></div><div class="lbl">khác → đọc /sd/fw, ghi</div><div class="arrow" style="grid-column:3/5"></div></div>
+ <div class="step"><div></div><div class="lbl">cyd_boot_ota0 → otadata, reset</div><div class="arrow" style="grid-column:2/6"></div></div>
+ <div class="step"><div></div><div></div><div></div><div></div><div class="lbl">cyd_init("tên") → chạy</div></div>
+</div></div>
+<div class="card"><b>Về launcher</b>
+<ul>
+<li>Nút <b>Launcher</b> (<code>cyd_launcher_button</code>) hoặc giữ BOOT / chạm giữ → <code>cyd_return_to_launcher()</code>: xoá otadata → reset → bootloader chạy factory.</li>
+<li>PC gửi <code>CYDBOOT</code> (chỉ tool có cyd_link) → cùng đường trên.</li>
+<li>ota_0 vẫn giữ nguyên tool cũ → mở lại cùng tool không cần nạp (so SHA).</li>
+</ul>
+<b>Bên trong một tool (vd gemini)</b>
+<ul>
+<li>task LVGL (cyd_ui, ưu tiên cao) ← <code>cyd_lock</code> → code UI của tool</li>
+<li>task mạng / Gemini (ưu tiên thấp hơn, không giữ lock khi chờ mạng)</li>
+<li>httpd + DNS (khi AP bật), I2S DAC2 khi phát tiếng</li>
+</ul></div>
+</div>
+
+<h2 id="opt">5. Đề xuất tối ưu kiến trúc</h2>
+<div class="card">
+<div class="layer"><div class="lname">Sau tối ưu</div><div class="row">
+ <div class="box c-app"><h4>app</h4><p>chỉ còn UI + logic riêng</p></div>
+</div></div>
+<div class="layer"><div class="lname">Mới</div><div class="row">
+ <div class="box c-new"><h4>cyd_net</h4><p>Wi-Fi STA/AP, màn chọn Wi-Fi, captive portal, trang web cài đặt dùng chung</p></div>
+ <div class="box c-new"><h4>cyd_settings</h4><p>NVS theo namespace tool: get/set/has, sửa qua web + serial + link</p></div>
+ <div class="box c-new"><h4>cyd_audio</h4><p>I2S DAC2 + spool SD, nhả GPIO25 cho touch</p></div>
+</div></div>
+<ol>
+<li><span class="prio">P1 · Tách <code>cyd_net</code> + <code>cyd_settings</code> từ gemini.</span> <code>net.c/web.c/settings.c</code> (~40% code gemini) là thứ mọi tool Wi-Fi sau này cần. Tool chỉ khai báo thêm trường (key, model) và trang riêng. Hết lỗi kiểu bộ đệm <code>char[8]</code> đọc key.</li>
+<li><span class="prio">P1 · Đưa audio xuống BSP (<code>cyd_audio</code>).</span> Chỉ bật DAC2, BSP sở hữu GPIO25 và tự khôi phục chân touch. Lỗi "treo touch sau khi phát tiếng" không thể lặp lại ở tool khác.</li>
+<li><span class="prio">P1 · Mọi tool bật <code>cyd_link</code></span> (gemini, comm còn thiếu). Lệnh serial riêng đi qua hook <code>cb.line</code> như sysmon. PC luôn CYDPING/CYDBOOT được, không cần esptool reset. Có thể cho <code>cyd_init()</code> tự start link mặc định.</li>
+<li><span class="prio">P2 · Một nguồn chứng chỉ TLS.</span> gemini vừa dùng <code>esp_crt_bundle</code> vừa nhúng <code>google_roots.pem</code>. Chọn bundle (tắt bớt CA) hoặc chỉ PEM, bớt vài chục KB flash.</li>
+<li><span class="prio">P2 · Thu nhỏ factory 1 MB → 512 KB</span> (launcher 358 KB, còn dư). ota_0 lên ~3.4 MB, hoặc thêm phân vùng <code>storage</code> (FAT/SPIFFS) để tool chạy được khi không có thẻ SD (lỗi SD 0x107 vừa gặp). Phải nạp lại bảng phân vùng và launcher một lần, NVS giữ nguyên.</li>
+<li><span class="prio">P3 · Manifest tool trên SD</span> (<code>/sd/fw/*.json</code>: tên hiển thị, icon, cần Wi-Fi/BT) để menu launcher đẹp hơn và kiểm tra tương thích trước khi nạp.</li>
+<li><span class="prio">P3 · Sửa đọc dài trong gemini</span> (<code>Error read data</code> khi trả lời dài): tăng buffer WS rx / timeout, hoặc giới hạn độ dài câu trả lời trong system prompt.</li>
+</ol>
+</div>
+</main></body></html>
