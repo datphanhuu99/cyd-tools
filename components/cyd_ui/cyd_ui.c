@@ -7,7 +7,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
-#define DRAW_LINES 20
+#define DRAW_LINES CONFIG_CYD_UI_DRAW_LINES
 
 static const char *TAG = "cyd_ui";
 static SemaphoreHandle_t s_lv_mutex;
@@ -54,6 +54,15 @@ static void lvgl_task(void *arg)
     for (;;) {
         cyd_lock(-1);
         uint32_t wait = lv_timer_handler();
+#if CONFIG_CYD_UI_MEMLOG
+        static int64_t last_mem;
+        if (esp_timer_get_time() - last_mem > 5000000) {
+            lv_mem_monitor_t m;
+            lv_mem_monitor(&m);
+            ESP_LOGI("cyd_ui", "lv_mem: total %u free %u max_used %u", (unsigned)m.total_size, (unsigned)m.free_size, (unsigned)m.max_used);
+            last_mem = esp_timer_get_time();
+        }
+#endif
         cyd_unlock();
         int64_t now = esp_timer_get_time();
         if (now - last_flush > 2000000) { /* ghi log ra thẻ mỗi 2 s */

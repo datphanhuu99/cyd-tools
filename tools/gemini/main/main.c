@@ -16,8 +16,8 @@
 
 static lv_obj_t *s_status, *s_panel, *s_ans, *s_ta, *s_send, *s_kb;
 static uint32_t s_seq_shown = ~0u;
-static char s_buf[3100], s_last_status[48];
-static volatile uint32_t s_ticks;
+static char s_last_status[48];
+static volatile uint32_t s_ticks __attribute__((unused));
 
 static void layout_main(void)
 {
@@ -60,35 +60,45 @@ static void tick_cb(lv_timer_t *t)
     if (!wdt) { wdt = true; esp_task_wdt_add(NULL); }   /* task LVGL bị treo >5 s -> WDT báo */
     esp_task_wdt_reset();
     s_ticks++;
-    uint32_t seq = gemini_answer(s_buf, sizeof(s_buf));
     const char *top = !cyd_net_ready() ? cyd_net_status() : !cyd_set_has(NS, "key") ? "No API key" : gemini_status();
     if (strcmp(top, s_last_status)) {
         strncpy(s_last_status, top, sizeof(s_last_status) - 1);
         lv_label_set_text(s_status, top);
     }
+    uint32_t seq;
+    const char *a = gemini_answer_lock(&seq);
     if (seq != s_seq_shown) {
         s_seq_shown = seq;
-        lv_label_set_text(s_ans, s_buf[0] ? s_buf : "Type a question below.");
+        lv_label_set_text(s_ans, a[0] ? a : "Type a question below.");   /* LVGL chép chuỗi */
         lv_obj_scroll_to_y(s_panel, LV_COORD_MAX, LV_ANIM_OFF);
     }
+    gemini_answer_unlock();
 }
 
-/* Nhịp tim 2 s: heap, trạng thái, LVGL còn sống không (tick_cb), bộ nhớ pool LVGL */
+#if CONFIG_GEMINI_HEARTBEAT
+/* Nhịp tim 2 s: heap, LVGL còn sống không (tick_cb), pool LVGL, stack high-water của các task */
 static void heartbeat(void *arg)
 {
+    static const char *names[] = { "lvgl", "gemini", "net", "cydlink", "httpd", "websocket_task", "tiT", "wifi", "main", "hb", "sys_evt", "dns", "wfscan" };
     uint32_t last = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(2000));
         lv_mem_monitor_t m = { 0 };
         bool got = cyd_lock(500);
         if (got) { lv_mem_monitor(&m); cyd_unlock(); }
-        ESP_LOGI("hb", "ui_ticks+%u lock=%s lvmem free=%u big=%u used%%=%u | heap %u min %u | %s",
-                 (unsigned)(s_ticks - last), got ? "ok" : "BLOCKED", (unsigned)m.free_size,
-                 (unsigned)m.free_biggest_size, (unsigned)m.used_pct,
-                 (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size(), gemini_status());
+        char hw[200] = "";
+        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+            TaskHandle_t t = xTaskGetHandle(names[i]);
+            if (t) snprintf(hw + strlen(hw), sizeof(hw) - strlen(hw), " %s=%u", names[i], (unsigned)uxTaskGetStackHighWaterMark(t));
+        }
+        ESP_LOGI("hb", "ticks+%u lock=%s lvmem used%%=%u maxused=%u | heap %u min %u | %s | hwm:%s",
+                 (unsigned)(s_ticks - last), got ? "ok" : "BLOCKED", (unsigned)m.used_pct,
+                 (unsigned)(m.total_size - m.free_size > m.max_used ? m.total_size - m.free_size : m.max_used),
+                 (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size(), gemini_status(), hw);
         last = s_ticks;
     }
 }
+#endif
 
 void app_main(void)
 {
@@ -139,5 +149,7 @@ void app_main(void)
     gemini_start();
     cyd_net_cfg_t nc = gemini_web_cfg();
     cyd_net_start(&nc);
+#if CONFIG_GEMINI_HEARTBEAT
     xTaskCreate(heartbeat, "hb", 3072, NULL, 2, NULL);
+#endif
 }

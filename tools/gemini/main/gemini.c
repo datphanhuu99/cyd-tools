@@ -31,6 +31,7 @@ static volatile bool s_ready, s_done, s_err, s_busy;
 static char s_status[48] = "Idle";
 static char s_ans[ANS_MAX + 1];
 static volatile size_t s_ans_len;
+static SemaphoreHandle_t s_ans_mx;   /* bảo vệ s_ans / s_ans_len / s_seq: MỘT bộ đệm dùng chung */
 static volatile uint32_t s_seq;
 static char s_q[300];
 static SemaphoreHandle_t s_go;
@@ -47,14 +48,25 @@ static void set_status(const char *fmt, ...)
     ESP_LOGI(TAG, "status: %s", s_status);
 }
 
-uint32_t gemini_answer(char *out, size_t n)
+/* Khoá bộ đệm câu trả lời: trả con trỏ (NUL-terminated) + số thứ tự. Giữ khoá ngắn (chép/đặt label). */
+const char *gemini_answer_lock(uint32_t *seq)
 {
-    size_t l = s_ans_len < n - 1 ? s_ans_len : n - 1;
-    memcpy(out, s_ans, l);
-    out[l] = 0;
-    return s_seq;
+    xSemaphoreTake(s_ans_mx, portMAX_DELAY);
+    if (seq) *seq = s_seq;
+    return s_ans;
 }
+void gemini_answer_unlock(void) { xSemaphoreGive(s_ans_mx); }
 
+/* Chép tối đa n-1 byte từ vị trí off (web gửi từng đoạn nhỏ, không giữ khoá lúc gửi mạng). */
+size_t gemini_answer_part(size_t off, char *out, size_t n)
+{
+    size_t l = 0;
+    xSemaphoreTake(s_ans_mx, portMAX_DELAY);
+    if (off < s_ans_len) { l = s_ans_len - off < n - 1 ? s_ans_len - off : n - 1; memcpy(out, s_ans + off, l); }
+    xSemaphoreGive(s_ans_mx);
+    out[l] = 0;
+    return l;
+}
 
 bool gemini_ask(const char *q)
 {
@@ -68,7 +80,9 @@ bool gemini_ask(const char *q)
 
 static void ans_put(char c)
 {
+    xSemaphoreTake(s_ans_mx, portMAX_DELAY);
     if (s_ans_len < ANS_MAX) { s_ans[s_ans_len++] = c; s_ans[s_ans_len] = 0; s_seq++; }
+    xSemaphoreGive(s_ans_mx);
 }
 
 /* ---------- hạ mẫu 24 kHz -> 12 kHz (FIR 31 tap, cắt ~5 kHz) ---------- */
@@ -330,7 +344,7 @@ static int session(const char *key, const char *model, bool save)
     esp_websocket_client_config_t c = {
         .uri = uri,
         .cert_pem = google_roots_pem_start,
-        .buffer_size = 2048,
+        .buffer_size = 4096,                 /* message lớn (audio base64) ít bị cắt khúc */
         .task_stack = 6144,
         .task_prio = 5,
         .disable_auto_reconnect = true,
@@ -377,7 +391,9 @@ static int session(const char *key, const char *model, bool save)
 static void run_question(void)
 {
     static char key[64], model[96];
+    xSemaphoreTake(s_ans_mx, portMAX_DELAY);
     s_ans_len = 0; s_ans[0] = 0; s_seq++;
+    xSemaphoreGive(s_ans_mx);
     cyd_set_get(NS, "key", key, sizeof(key));
     if (!*key) { set_status("No API key"); return; }
     if (!cyd_net_ready()) { set_status("No Wi-Fi"); return; }
@@ -411,6 +427,7 @@ static void gemini_task(void *arg)
 void gemini_start(void)
 {
     fir_init();
+    s_ans_mx = xSemaphoreCreateMutex();
     s_go = xSemaphoreCreateBinary();
-    xTaskCreatePinnedToCore(gemini_task, "gemini", 8192, NULL, 4, NULL, 1);
+    xTaskCreatePinnedToCore(gemini_task, "gemini", 4096, NULL, 4, NULL, 1);
 }

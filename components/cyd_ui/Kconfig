@@ -1,0 +1,9 @@
+menu "CYD UI"
+    config CYD_UI_DRAW_LINES
+        int "Draw buffer lines (two DMA buffers of 320 x lines)"
+        default 10
+        range 4 40
+    config CYD_UI_MEMLOG
+        bool "Log LVGL pool max usage every 5 s"
+        default n
+endmenu

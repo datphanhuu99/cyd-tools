@@ -230,3 +230,13 @@ Lúc đó (hoặc khi thiếu API key) tool phát AP mở `CYD-Gemini`: nối đ
 - `cyd_net`: `cyd_net_start(&cfg)` với `ns/hostname/ap_ssid/need_key`, danh sách trường web (`fields`), `status`/`forms` (HTML riêng), `cyd_net_web_add()` (handler riêng). Màn chọn Wi-Fi: `cyd_net_ui_create/bind_keyboard/button`.
 - `cyd_audio`: `cyd_audio_rec_begin/put/end` rồi `cyd_audio_play(rate)`; chỉ DAC2 và tự trả GPIO25 (CLK cảm ứng).
 - Mọi tool gọi `cyd_link_start()` (id = tên tool, lệnh riêng qua `.line`); comm dùng `cyd_link_pause()` khi bật cầu nối PC (lúc đó không CYDPING được).
+
+## RAM (trước → sau tối ưu)
+| Chỉ số | Trước | Sau |
+|---|---|---|
+| gemini heap rảnh (idle) | 60 KB | 102 KB |
+| gemini heap thấp nhất khi TLS/WS | 36 KB | 71 KB |
+| gemini heap min cả phiên | 15 KB | 55 KB |
+| launcher heap sau khởi động | 168 KB | 201 KB |
+Đòn bẩy: LVGL pool 40→24 KB (dùng tối đa: gemini 4,1 · sysmon 7,7 · comm 6,9 · nav 2,8 KB), draw buffer 2×20→2×10 dòng (`CYD_UI_DRAW_LINES`),
+Wi-Fi dynamic RX/TX 16→8, một bộ đệm câu trả lời, stack gemini/net/httpd nhỏ lại. Đo lại: `CONFIG_CYD_UI_MEMLOG=y`, `CONFIG_GEMINI_HEARTBEAT=y` (log heap + stack mỗi 2 s).

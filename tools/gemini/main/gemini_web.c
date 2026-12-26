@@ -4,8 +4,6 @@
 #include "app.h"
 #include "cyd_settings.h"
 
-static char s_ans[3100];
-
 static const cyd_web_field_t FIELDS[] = {
     { "key", "Gemini API key", "AIza... (empty = keep, - = clear)", true },
     { "model", "Model", "auto (- = auto)", false },
@@ -18,8 +16,10 @@ static esp_err_t status(cyd_web_emit_t em, void *cx)
     snprintf(b, sizeof(b), "Status: <b>%s</b><br>API key: %s<br>Model: %s<br><br>Answer:\n", gemini_status(),
              cyd_set_has(NS, "key") ? "set" : "<b>missing</b>", *m ? m : "(auto)");
     if (em(cx, b) != ESP_OK) return ESP_FAIL;
-    gemini_answer(s_ans, sizeof(s_ans));
-    return cyd_web_escaped(em, cx, s_ans);
+    char part[200];
+    for (size_t off = 0, n; (n = gemini_answer_part(off, part, sizeof(part))) > 0; off += n)
+        if (cyd_web_escaped(em, cx, part) != ESP_OK) return ESP_FAIL;
+    return ESP_OK;
 }
 
 static esp_err_t forms(cyd_web_emit_t em, void *cx)

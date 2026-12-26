@@ -1,0 +1,5 @@
+menu "CYD Gemini"
+    config GEMINI_HEARTBEAT
+        bool "Heartbeat log every 2 s (heap, LVGL pool, task stack high-water marks)"
+        default n
+endmenu

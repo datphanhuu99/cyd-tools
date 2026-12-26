@@ -246,7 +246,7 @@ void cyd_web_start(void)
 {
     if (s_h) return;
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
-    c.stack_size = 8192;
+    c.stack_size = 5120;
     c.max_open_sockets = 4;
     c.lru_purge_enable = true;
     if (httpd_start(&s_h, &c) != ESP_OK) { ESP_LOGE(TAG, "httpd start failed"); s_h = NULL; return; }

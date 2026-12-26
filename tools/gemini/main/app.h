@@ -12,8 +12,10 @@ void gemini_start(void);
 bool gemini_ask(const char *q);       /* false nếu đang bận */
 const char *gemini_status(void);      /* chuỗi ngắn, tiếng Anh */
 bool gemini_busy(void);
-/* Chép câu trả lời hiện tại; trả về số thứ tự thay đổi (tăng mỗi khi có chữ mới) */
-uint32_t gemini_answer(char *out, size_t n);
+/* Bộ đệm câu trả lời DUY NHẤT (trong gemini.c), có khoá */
+const char *gemini_answer_lock(uint32_t *seq);   /* nhớ gemini_answer_unlock() */
+void gemini_answer_unlock(void);
+size_t gemini_answer_part(size_t off, char *out, size_t n);
 
 /* cmds.c: lệnh dòng (serial UART0 qua cyd_link cb.line) */
 void cmds_line(const char *line, void *ctx);
