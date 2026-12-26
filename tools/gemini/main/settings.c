@@ -77,6 +77,8 @@ static void run_line(char *l)
         printf("GEMINI model: %s\n", *m ? m : "(auto)");
     } else if (!strcmp(l, "ask") && arg && *arg) {
         printf("GEMINI ask: %s\n", gemini_ask(arg) ? "sent" : "busy");
+    } else if (!strcmp(l, "page")) {
+        web_dump_page();
     } else if (!strcmp(l, "status")) {
         print_status();
     } else if (*l) {

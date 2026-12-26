@@ -22,6 +22,7 @@ bool net_ap_active(void);
 bool net_ready(void);
 void net_ip(char *out, size_t n);
 void web_start(void);
+void web_dump_page(void);
 
 /* gemini.c */
 void gemini_start(void);

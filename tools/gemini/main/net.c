@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
+#include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/semphr.h"
@@ -18,6 +19,7 @@ static EventGroupHandle_t s_ev;
 static SemaphoreHandle_t s_mx;
 static net_ap_t s_cache[NSCAN];
 static int s_ncache;
+static volatile bool s_dns;
 static volatile bool s_setup, s_ap, s_reconnect;
 static char s_stat[48] = "Starting Wi-Fi";
 
@@ -87,6 +89,7 @@ void net_connect(const char *ssid, const char *pass)
     esp_wifi_disconnect();
 }
 
+static void dns_task(void *arg);
 static void ap_set(bool on)
 {
     if (on == s_ap) return;
@@ -99,6 +102,8 @@ static void ap_set(bool on)
         esp_wifi_set_mode(WIFI_MODE_APSTA);
         esp_wifi_set_config(WIFI_IF_AP, &ap);
         web_start();
+        s_ap = true;
+        if (!s_dns) { s_dns = true; xTaskCreate(dns_task, "dns", 3072, NULL, 3, NULL); }
         ESP_LOGI(TAG, "AP '%s' on: http://192.168.4.1/", AP_SSID);
     } else {
         esp_wifi_set_mode(WIFI_MODE_STA);
@@ -106,6 +111,58 @@ static void ap_set(bool on)
         ESP_LOGI(TAG, "AP off");
     }
     s_ap = on;
+}
+
+/* IP tĩnh tuỳ chọn (NVS ip/gw/mask); trống = DHCP */
+static void apply_ip(void)
+{
+    char ip[20], gw[20], mk[20];
+    settings_get("ip", ip, sizeof(ip));
+    settings_get("gw", gw, sizeof(gw));
+    settings_get("mask", mk, sizeof(mk));
+    esp_netif_t *nif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t info = { 0 };
+    if (*ip && *gw && esp_netif_str_to_ip4(ip, &info.ip) == ESP_OK && esp_netif_str_to_ip4(gw, &info.gw) == ESP_OK) {
+        if (!*mk || esp_netif_str_to_ip4(mk, &info.netmask) != ESP_OK) esp_netif_str_to_ip4("255.255.255.0", &info.netmask);
+        esp_netif_dhcpc_stop(nif);
+        esp_netif_set_ip_info(nif, &info);
+        ESP_LOGI(TAG, "static IP %s gw %s", ip, gw);
+    } else {
+        esp_netif_dhcpc_start(nif);
+    }
+}
+
+/* DNS captive portal: trả 192.168.4.1 cho mọi tên A khi AP bật */
+static void dns_task(void *arg)
+{
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(53), .sin_addr.s_addr = htonl(INADDR_ANY) };
+    static uint8_t buf[300];
+    if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof(a)) < 0) { if (s >= 0) close(s); s_dns = false; vTaskDelete(NULL); }
+    struct timeval tv = { .tv_sec = 1 };
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    while (s_ap) {
+        struct sockaddr_in from;
+        socklen_t fl = sizeof(from);
+        int n = recvfrom(s, buf, sizeof(buf) - 16, 0, (struct sockaddr *)&from, &fl);
+        if (n < 12 || (buf[2] & 0x80)) continue;
+        int p = 12;
+        while (p < n && buf[p]) p += buf[p] + 1;
+        p += 5;                                   /* 0 + qtype + qclass */
+        if (p > n) continue;
+        bool isA = buf[p - 4] == 0 && buf[p - 3] == 1;
+        buf[2] = 0x81; buf[3] = 0x80;
+        buf[6] = 0; buf[7] = isA ? 1 : 0; buf[8] = buf[9] = buf[10] = buf[11] = 0;
+        if (isA) {
+            static const uint8_t ans[] = { 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 192, 168, 4, 1 };
+            memcpy(buf + p, ans, sizeof(ans));
+            p += sizeof(ans);
+        }
+        sendto(s, buf, p, 0, (struct sockaddr *)&from, fl);
+    }
+    close(s);
+    s_dns = false;
+    vTaskDelete(NULL);
 }
 
 static bool try_connect(void)
@@ -133,6 +190,7 @@ static bool try_connect(void)
     settings_get("pass", pass, sizeof(pass));
     strncpy((char *)wc.sta.password, pass, sizeof(wc.sta.password));
     esp_wifi_set_config(WIFI_IF_STA, &wc);
+    apply_ip();
     snprintf(s_stat, sizeof(s_stat), "Connecting %.28s", list[pick].ssid);
     esp_wifi_connect();
     if (xEventGroupWaitBits(s_ev, GOT_IP, pdFALSE, pdTRUE, pdMS_TO_TICKS(15000)) & GOT_IP) return true;
