@@ -10,11 +10,12 @@
 #include "app.h"
 #include "cyd_audio.h"
 #include "cyd_settings.h"
-#include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
+#include "cyd_sys.h"
 #include "esp_websocket_client.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -223,7 +224,7 @@ static bool discover_models(const char *key)
 {
     char url[200];
     snprintf(url, sizeof(url), "https://" HOST "/v1beta/models?pageSize=1000&key=%s", key);
-    esp_http_client_config_t c = { .url = url, .crt_bundle_attach = esp_crt_bundle_attach, .timeout_ms = 15000, .buffer_size = 1024 };
+    esp_http_client_config_t c = { .url = url, .cert_pem = google_roots_pem_start, .timeout_ms = 15000, .buffer_size = 1024 };
     esp_http_client_handle_t h = esp_http_client_init(&c);
     s_ncand = 0;
     if (esp_http_client_open(h, 0) != ESP_OK) { esp_http_client_cleanup(h); return false; }
@@ -328,7 +329,7 @@ static void heap_log(const char *when)
 static bool wait_flag(volatile bool *f, int ms)
 {
     int64_t t0 = esp_timer_get_time();
-    while (!*f && !s_err && esp_timer_get_time() - t0 < (int64_t)ms * 1000) vTaskDelay(pdMS_TO_TICKS(50));
+    while (!*f && !s_err && esp_timer_get_time() - t0 < (int64_t)ms * 1000) { esp_task_wdt_reset(); vTaskDelay(pdMS_TO_TICKS(50)); }
     return *f;
 }
 
@@ -349,13 +350,20 @@ static int session(const char *key, const char *model, bool save)
         .task_prio = 5,
         .disable_auto_reconnect = true,
     };
+    if (!cyd_heap_ok(24 * 1024, 16 * 1024)) {   /* TLS cần ~2x16 KB bộ đệm + dự phòng */
+        set_status("Low memory");
+        cyd_audio_rec_end();
+        return 2;
+    }
     set_status("Connecting");
     heap_log("before ws");
     s_ws = esp_websocket_client_init(&c);
     esp_websocket_register_events(s_ws, WEBSOCKET_EVENT_ANY, ws_ev, xTaskGetCurrentTaskHandle());
     ulTaskNotifyTake(pdTRUE, 0);
     esp_websocket_client_start(s_ws);
-    if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(15000))) {
+    bool up = false;
+    for (int i = 0; i < 15 && !up; i++) { esp_task_wdt_reset(); up = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)); }
+    if (!up) {
         set_status("Error: connect"); session_stop(); cyd_audio_rec_end(); return 2;
     }
     heap_log("ws up");
@@ -382,7 +390,9 @@ static int session(const char *key, const char *model, bool save)
     if (bytes) {
         set_status("Speaking");
         heap_log("play");
+        esp_task_wdt_delete(NULL);          /* phát tiếng chặn lâu (tới hàng chục giây) */
         cyd_audio_play(AUDIO_RATE);
+        esp_task_wdt_add(NULL);
     }
     set_status("Done");
     return 0;
@@ -417,8 +427,10 @@ static void run_question(void)
 
 static void gemini_task(void *arg)
 {
+    esp_task_wdt_add(NULL);
     for (;;) {
-        xSemaphoreTake(s_go, portMAX_DELAY);
+        esp_task_wdt_reset();
+        if (xSemaphoreTake(s_go, pdMS_TO_TICKS(1000)) != pdTRUE) continue;
         run_question();
         s_busy = false;
     }

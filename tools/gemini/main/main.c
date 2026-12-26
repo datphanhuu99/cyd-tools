@@ -8,6 +8,8 @@
 #include "cyd.h"
 #include "cyd_link.h"
 #include "cyd_settings.h"
+#include "cyd_sys.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
@@ -19,16 +21,36 @@ static uint32_t s_seq_shown = ~0u;
 static char s_last_status[48];
 static volatile uint32_t s_ticks __attribute__((unused));
 
+static void ta_cb(lv_event_t *e);
+
+/* Bàn phím tạo theo nhu cầu và huỷ khi xong (trả ~vài KB RAM) */
+static lv_obj_t *kb_get(void)
+{
+    if (s_kb) return s_kb;
+    if (!cyd_heap_ok(6 * 1024, 16 * 1024)) return NULL;
+    s_kb = lv_keyboard_create(lv_scr_act());
+    lv_obj_set_size(s_kb, 320, 150);
+    lv_keyboard_set_textarea(s_kb, s_ta);
+    lv_obj_add_event_cb(s_kb, ta_cb, LV_EVENT_ALL, NULL);
+    return s_kb;
+}
+
+static void kb_drop(void)
+{
+    if (s_kb) { lv_obj_del_async(s_kb); s_kb = NULL; }
+}
+
 static void layout_main(void)
 {
     lv_obj_clear_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
+    kb_drop();
     lv_obj_set_pos(s_ta, 4, 196);
     lv_obj_set_pos(s_send, 256, 196);
 }
 
 static void layout_typing(void)
 {
+    if (!kb_get()) return;
     lv_obj_add_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_pos(s_ta, 4, 34);
@@ -60,7 +82,7 @@ static void tick_cb(lv_timer_t *t)
     if (!wdt) { wdt = true; esp_task_wdt_add(NULL); }   /* task LVGL bị treo >5 s -> WDT báo */
     esp_task_wdt_reset();
     s_ticks++;
-    const char *top = !cyd_net_ready() ? cyd_net_status() : !cyd_set_has(NS, "key") ? "No API key" : gemini_status();
+    const char *top = cyd_heap_low() ? "Low memory" : !cyd_net_ready() ? cyd_net_status() : !cyd_set_has(NS, "key") ? "No API key" : gemini_status();
     if (strcmp(top, s_last_status)) {
         strncpy(s_last_status, top, sizeof(s_last_status) - 1);
         lv_label_set_text(s_status, top);
@@ -91,10 +113,10 @@ static void heartbeat(void *arg)
             TaskHandle_t t = xTaskGetHandle(names[i]);
             if (t) snprintf(hw + strlen(hw), sizeof(hw) - strlen(hw), " %s=%u", names[i], (unsigned)uxTaskGetStackHighWaterMark(t));
         }
-        ESP_LOGI("hb", "ticks+%u lock=%s lvmem used%%=%u maxused=%u | heap %u min %u | %s | hwm:%s",
-                 (unsigned)(s_ticks - last), got ? "ok" : "BLOCKED", (unsigned)m.used_pct,
-                 (unsigned)(m.total_size - m.free_size > m.max_used ? m.total_size - m.free_size : m.max_used),
-                 (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size(), gemini_status(), hw);
+        ESP_LOGW("hb", "ticks+%u lock=%s | heap %u min %u big %u | %s | hwm:%s",
+                 (unsigned)(s_ticks - last), got ? "ok" : "BLOCKED",
+                 (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size(),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), gemini_status(), hw);
         last = s_ticks;
     }
 }
@@ -135,12 +157,8 @@ void app_main(void)
     lv_label_set_text(l, "Send");
     lv_obj_center(l);
 
-    cyd_net_ui_create(scr);          /* trước bàn phím: bàn phím nằm trên */
-    s_kb = lv_keyboard_create(scr);
-    lv_obj_set_size(s_kb, 320, 150);
-    lv_keyboard_set_textarea(s_kb, s_ta);
-    lv_obj_add_event_cb(s_kb, ta_cb, LV_EVENT_ALL, NULL);
-    cyd_net_ui_bind_keyboard(s_kb, s_ta, layout_main);
+    cyd_net_ui_create(scr);
+    cyd_net_ui_bind_keyboard(kb_get, s_ta, layout_main);
     layout_main();
     lv_timer_create(tick_cb, 250, NULL);
     cyd_unlock();
