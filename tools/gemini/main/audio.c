@@ -5,6 +5,7 @@
 #include <string.h>
 #include "app.h"
 #include "cyd.h"
+#include "driver/gpio.h"
 #include "driver/i2s.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -77,8 +78,8 @@ void audio_play(void)
         .tx_desc_auto_clear = true,
     };
     if (i2s_driver_install(I2S_NUM_0, &c, 0, NULL) != ESP_OK) { ESP_LOGE(TAG, "i2s install failed"); if (f) fclose(f); return; }
-    i2s_set_pin(I2S_NUM_0, NULL);
-    i2s_set_dac_mode(I2S_DAC_CHANNEL_LEFT_EN);   /* DAC2 = GPIO26 */
+    /* Chỉ DAC2 (GPIO26). KHÔNG gọi i2s_set_pin(NULL): nó bật cả DAC1 = GPIO25 = CLK cảm ứng XPT2046 -> chết touch. */
+    i2s_set_dac_mode(I2S_DAC_CHANNEL_LEFT_EN);
     static uint8_t in[512];
     static uint16_t out[1024];   /* stereo 16-bit: 8-bit mẫu nằm ở byte cao */
     size_t pos = 0, bw;
@@ -98,6 +99,9 @@ void audio_play(void)
     i2s_zero_dma_buffer(I2S_NUM_0);
     vTaskDelay(pdMS_TO_TICKS(100));
     i2s_driver_uninstall(I2S_NUM_0);
+    gpio_reset_pin(CYD_TP_CLK);                  /* trả GPIO25 cho touch bit-bang */
+    gpio_set_direction(CYD_TP_CLK, GPIO_MODE_OUTPUT);
+    gpio_set_level(CYD_TP_CLK, 0);
     if (f) fclose(f);
     free(s_ram);
     s_ram = NULL;

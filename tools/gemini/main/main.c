@@ -7,6 +7,8 @@
 #include "app.h"
 #include "cyd.h"
 #include "esp_log.h"
+#include "esp_system.h"
+#include "esp_task_wdt.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -131,8 +133,14 @@ static lv_obj_t *mkbtn(lv_obj_t *p, const char *t, int x, int y, int w, int h, l
     return b;
 }
 
+static volatile uint32_t s_ticks;
+
 static void tick_cb(lv_timer_t *t)
 {
+    static bool wdt;
+    if (!wdt) { wdt = true; esp_task_wdt_add(NULL); }   /* task LVGL bị treo >5 s -> WDT báo */
+    esp_task_wdt_reset();
+    s_ticks++;
     char ip[16];
     const char *st = gemini_status();
     uint32_t seq = gemini_answer(s_buf, sizeof(s_buf));
@@ -164,6 +172,23 @@ static void tick_cb(lv_timer_t *t)
         s_seq_shown = seq;
         lv_label_set_text(s_ans, s_buf[0] ? s_buf : "Type a question below.");
         lv_obj_scroll_to_y(s_panel, LV_COORD_MAX, LV_ANIM_OFF);
+    }
+}
+
+/* Nhịp tim 2 s: heap, trạng thái, LVGL còn sống không (tick_cb), bộ nhớ pool LVGL */
+static void heartbeat(void *arg)
+{
+    uint32_t last = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        lv_mem_monitor_t m = { 0 };
+        bool got = cyd_lock(500);
+        if (got) { lv_mem_monitor(&m); cyd_unlock(); }
+        ESP_LOGI("hb", "ui_ticks+%u lock=%s lvmem free=%u big=%u used%%=%u | heap %u min %u | %s",
+                 (unsigned)(s_ticks - last), got ? "ok" : "BLOCKED", (unsigned)m.free_size,
+                 (unsigned)m.free_biggest_size, (unsigned)m.used_pct,
+                 (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size(), gemini_status());
+        last = s_ticks;
     }
 }
 
@@ -241,4 +266,5 @@ void app_main(void)
     serial_start();
     gemini_start();
     net_start();
+    xTaskCreate(heartbeat, "hb", 3072, NULL, 2, NULL);
 }
