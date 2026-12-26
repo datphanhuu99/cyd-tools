@@ -224,3 +224,9 @@ Cài đặt lưu NVS, không cần build lại: trang web, hoặc serial 115200 
 `model [auto]`, `ask <câu>`, `status`). API key lấy ở aistudio.google.com/apikey. Chữ trên màn không dấu.
 Cài Wi-Fi không cần PC: nút **WiFi** trên màn (quét, chọn mạng, gõ mật khẩu, Join); màn này tự mở khi chưa có Wi-Fi hoặc nối hỏng 2 lần.
 Lúc đó (hoặc khi thiếu API key) tool phát AP mở `CYD-Gemini`: nối điện thoại vào, mở `http://192.168.4.1/` để chọn Wi-Fi và dán API key. AP tự tắt khi đã nối Wi-Fi và có key.
+
+## Component dùng chung (tool Wi-Fi/âm thanh)
+- `cyd_settings`: `cyd_set_get/put/has/..(ns, key, ...)`, đọc không lỗi dù buffer nhỏ; `cyd_set_cmd(ns, line)` xử lý `set/get/del/has <khoá>` (che key/pass).
+- `cyd_net`: `cyd_net_start(&cfg)` với `ns/hostname/ap_ssid/need_key`, danh sách trường web (`fields`), `status`/`forms` (HTML riêng), `cyd_net_web_add()` (handler riêng). Màn chọn Wi-Fi: `cyd_net_ui_create/bind_keyboard/button`.
+- `cyd_audio`: `cyd_audio_rec_begin/put/end` rồi `cyd_audio_play(rate)`; chỉ DAC2 và tự trả GPIO25 (CLK cảm ứng).
+- Mọi tool gọi `cyd_link_start()` (id = tên tool, lệnh riêng qua `.line`); comm dùng `cyd_link_pause()` khi bật cầu nối PC (lúc đó không CYDPING được).
