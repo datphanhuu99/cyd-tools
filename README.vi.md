@@ -13,6 +13,7 @@ một **launcher** (app factory) chọn tool từ thẻ SD, cùng các tool ch�
 | `launcher/` | App factory: chỉ còn UI (danh sách, xác nhận, thanh tiến trình). File trùng SHA256 với fw trong `ota_0` (✓) thì chạy luôn |
 | `tools/comm/` | UART / CAN (TWAI) / I2C scan → `comm.bin` |
 | `tools/nav/` | Màn dẫn đường BLE (bản đồ heading-up từ điện thoại) → `nav.bin` |
+| `tools/gemini/` | Hỏi Gemini (Wi-Fi + Gemini Live): chữ hiện trên LCD trước, rồi phát tiếng ra loa GPIO26 (DAC) → `gemini.bin` |
 | `tools/sysmon/` | Màn thông số máy Linux (CPU/nhiệt/RAM/GPU/mạng/đĩa) qua cáp USB, PC chạy `scripts/sysmon-host.py` → `sysmon.bin` |
 | `partitions.csv` | Bảng phân vùng chung (mọi app dùng chung) |
 | `sd-example/` | Mẫu nội dung thẻ SD |
@@ -214,3 +215,10 @@ Không làm (và lý do):
 rồi gửi qua BLE cho tool `tools/nav` vẽ — giao thức ở `docs/nav-protocol.md`.
 Build: `/mnt/workspace/datphan/project/_docker/build.sh cyd-nav` → `_out/cyd-nav/app-debug-latest.apk`. Chi tiết: `android/AGENTS.md`.
 Dữ liệu bản đồ © OpenStreetMap contributors.
+
+## Tool gemini — hỏi Gemini, chữ lên màn, tiếng ra loa
+Nhập câu hỏi bằng bàn phím cảm ứng (hoặc trang web `http://cyd-gemini.local/`). Mỗi câu = một phiên Gemini Live
+(WebSocket/TLS, đầu ra AUDIO + `outputAudioTranscription`): phiên âm hiện trên màn (cuộn được), âm thanh hạ xuống
+12 kHz 8-bit, ghi vào `/sd/gemini.pcm` (không có SD: RAM, tối đa ~4 s), phát ra loa sau khi trả lời xong (I2S built-in DAC, GPIO26).
+Cài đặt lưu NVS, không cần build lại: trang web, hoặc serial 115200 (`key <API_KEY>`, `wifi <ssid một phần> <pass>`,
+`model [auto]`, `ask <câu>`, `status`). API key lấy ở aistudio.google.com/apikey. Chữ trên màn không dấu.
