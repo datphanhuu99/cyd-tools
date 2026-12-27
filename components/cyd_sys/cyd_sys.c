@@ -35,6 +35,10 @@ static char s_log_path[64];
 
 /* Đếm số lần khởi động liên tiếp chưa "ổn định" để thoát vòng crash */
 static RTC_NOINIT_ATTR uint32_t s_boot_magic, s_boot_count;
+/* lý do tool về launcher (launcher in ra log rồi xoá): 0x45530000 | mã */
+static RTC_NOINIT_ATTR uint32_t s_escape;
+#define ESC_MAGIC 0x45530000u
+enum { ESC_CRASH = 1, ESC_BOOT_BTN = 2 };
 #define BOOT_MAGIC 0xC1D0B007
 #define CRASH_LIMIT 3
 
@@ -245,6 +249,7 @@ static void check_escape(void)
         s_boot_count++;
     if (s_boot_count >= CRASH_LIMIT) {
         ESP_LOGE(TAG, "Crash %u lần -> về launcher", (unsigned)s_boot_count);
+        s_escape = ESC_MAGIC | ESC_CRASH;
         cyd_return_to_launcher();
     }
     static esp_timer_handle_t t;
@@ -252,20 +257,23 @@ static void check_escape(void)
     esp_timer_create(&a, &t);
     esp_timer_start_once(t, 10 * 1000000);
 
-    /* 2) Giữ nút BOOT (IO0) trong ~1 s đầu -> về launcher.
+    /* 2) Giữ nút BOOT (IO0) trong ~1.5 s đầu -> về launcher.
+     * IO0 nối DTR của CH340: lúc cắm cáp, máy tính mở/dò cổng có thể kéo IO0 xuống thoáng qua.
+     * Nên chỉ tính khi IO0 đã thấy MỨC CAO trước (người dùng bấm sau khi board chạy) và giữ thấp liên tục 1 s.
      * (Không giữ BOOT lúc cắm điện/nhấn RST: ROM sẽ vào chế độ nạp. Nhấn RST, thả, rồi giữ BOOT.) */
     gpio_set_direction(CYD_BOOT_BTN, GPIO_MODE_INPUT);
     gpio_set_pull_mode(CYD_BOOT_BTN, GPIO_PULLUP_ONLY);
+    bool seen_high = false;
     int low = 0;
-    for (int i = 0; i < 100; i++) {
-        if (gpio_get_level(CYD_BOOT_BTN) == 0) {
-            if (++low >= 20) {
-                ESP_LOGI(TAG, "BOOT giữ -> về launcher");
-                cyd_led(0, 0, 1);
-                cyd_return_to_launcher();
-            }
-        } else {
+    for (int i = 0; i < 150; i++) {
+        if (gpio_get_level(CYD_BOOT_BTN)) {
+            seen_high = true;
             low = 0;
+        } else if (seen_high && ++low >= 100) {
+            ESP_LOGW(TAG, "BOOT giữ 1 s -> về launcher");
+            cyd_led(0, 0, 1);
+            s_escape = ESC_MAGIC | ESC_BOOT_BTN;
+            cyd_return_to_launcher();
         }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
@@ -290,6 +298,12 @@ esp_err_t cyd_sys_init(const char *tool_name)
     sd_mount();
     cfg_load();
     log_open();
+    if (s_launcher && (s_escape & 0xffff0000u) == ESC_MAGIC) {
+        const char *why = (s_escape & 0xffff) == ESC_CRASH ? "crash liên tục" : "giữ nút BOOT";
+        ESP_LOGW(TAG, "tool trước về launcher vì: %s", why);
+        cyd_log_printf("tool trước về launcher vì: %s", why);
+    }
+    s_escape = 0;
     heap_caps_register_failed_alloc_callback(failed_alloc_cb);
     ESP_LOGW(TAG, "reset reason: %s (%d)", reset_name(esp_reset_reason()), (int)esp_reset_reason());
     cyd_log_printf("%s start, reset=%s(%d), free heap %u", tool_name, reset_name(esp_reset_reason()), (int)esp_reset_reason(),

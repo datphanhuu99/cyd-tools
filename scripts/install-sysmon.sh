@@ -26,7 +26,7 @@ Restart=on-failure
 RestartSec=3
 U
 sudo tee "$RULE" >/dev/null <<R
-SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="cyd-sysmon@%k.service"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="cyd-sysmon@%k.service"
 R
 sudo udevadm control --reload
 systemctl --user daemon-reload
