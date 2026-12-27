@@ -247,3 +247,6 @@ gemini heap rảnh 102→120 KB, min cả phiên 55→70 KB; launcher 201→251 
 Đợt 3 (an toàn + flash): bin launcher 332 · comm 433 · sysmon 435 · nav 663 · gemini 1018 KB; gemini DRAM tĩnh 52 KB, IRAM tĩnh 87 KB.
 Bảo vệ heap (`cyd_heap_ok`, callback lỗi cấp phát, "Low memory"), TWDT 20 s có panic, log lý do reset. Hồ sơ chẩn đoán: `idf -C <app> -B <app>/build-debug -DCYD_DEBUG=1 build` (xoá `<app>/sdkconfig` trước và sau).
 Soak 32 câu hỏi liên tiếp: 32/32 đúng, heap rảnh 148→146 KB (phẳng), khối lớn nhất không đổi.
+
+Độ trễ gemini (5 câu): câu ngắn 15–19 s → 4–8 s, câu dài 42–60 s → 16–26 s. Phiên Live giữ mở (nối trước khi gõ, đóng sau 60 s rảnh), phát tiếng khi đệm ~400 ms (luồng),
+Wi-Fi power-save tắt, TCP window 14600, AMPDU RX bật (BA 6), chữ nối thêm vào label. Log đo: dòng `CYDT ask ms: ...` (mức WARN, có cả bản release).

@@ -9,6 +9,7 @@
 #include <string.h>
 #include "app.h"
 #include "cyd_audio.h"
+#include "cyd_ui.h"
 #include "cyd_settings.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -28,7 +29,7 @@
 extern const char google_roots_pem_start[] asm("_binary_google_roots_pem_start");
 
 static esp_websocket_client_handle_t s_ws;
-static volatile bool s_ready, s_done, s_err, s_busy;
+static volatile bool s_ready, s_done, s_err, s_busy, s_preonly;   /* s_preonly: đang nối trước, chưa có câu hỏi */
 static char s_status[48] = "Idle";
 static char s_ans[ANS_MAX + 1];
 static volatile size_t s_ans_len;
@@ -36,6 +37,10 @@ static SemaphoreHandle_t s_ans_mx;   /* bảo vệ s_ans / s_ans_len / s_seq: M�
 static volatile uint32_t s_seq;
 static char s_q[300];
 static SemaphoreHandle_t s_go;
+/* mốc thời gian (us, esp_timer) của một lần hỏi: 0 submit, 1 bắt đầu nối, 2 WS mở (sau TLS), 3 setupComplete,
+ * 4 gửi câu hỏi, 5 chữ đầu, 6 audio đầu, 7 turnComplete, 8 bắt đầu phát, 9 hết phát */
+static volatile int64_t T[10];
+static inline void mark(int i) { if (!T[i]) T[i] = esp_timer_get_time(); }
 
 const char *gemini_status(void) { return s_status; }
 bool gemini_busy(void) { return s_busy; }
@@ -58,6 +63,8 @@ const char *gemini_answer_lock(uint32_t *seq)
 }
 void gemini_answer_unlock(void) { xSemaphoreGive(s_ans_mx); }
 
+size_t gemini_answer_len(void) { return s_ans_len; }
+
 /* Chép tối đa n-1 byte từ vị trí off (web gửi từng đoạn nhỏ, không giữ khoá lúc gửi mạng). */
 size_t gemini_answer_part(size_t off, char *out, size_t n)
 {
@@ -71,9 +78,17 @@ size_t gemini_answer_part(size_t off, char *out, size_t n)
 
 bool gemini_ask(const char *q)
 {
-    if (s_busy || !q || !*q) return false;
+    if (!q || !*q) return false;
+    if (s_busy && !s_preonly) return false;
     strncpy(s_q, q, sizeof(s_q) - 1);
     s_q[sizeof(s_q) - 1] = 0;
+    memset((void *)T, 0, sizeof(T));
+    mark(0);
+    cyd_ui_frame_stats(NULL, NULL, NULL);
+    if (s_busy) {                 /* đang nối trước: câu hỏi chạy ngay khi phiên sẵn sàng */
+        s_preonly = false;
+        return true;
+    }
     s_busy = true;
     xSemaphoreGive(s_go);
     return true;
@@ -81,6 +96,7 @@ bool gemini_ask(const char *q)
 
 static void ans_put(char c)
 {
+    mark(5);
     xSemaphoreTake(s_ans_mx, portMAX_DELAY);
     if (s_ans_len < ANS_MAX) { s_ans[s_ans_len++] = c; s_ans[s_ans_len] = 0; s_seq++; }
     xSemaphoreGive(s_ans_mx);
@@ -114,7 +130,7 @@ static volatile size_t s_rx;
 
 static void ob_flush(void)
 {
-    if (P.on) { cyd_audio_rec_put(P.ob, P.on); P.on = 0; }
+    if (P.on) { cyd_audio_stream_put(P.ob, P.on); P.on = 0; }
 }
 
 static int b64v(uint8_t c)
@@ -140,6 +156,7 @@ static void pcm_byte(uint8_t b)
         a >>= 15;
         if (a > 32767) a = 32767;
         if (a < -32768) a = -32768;
+        mark(6);
         P.ob[P.on++] = (uint8_t)((a >> 8) + 128);
         if (P.on == sizeof(P.ob)) ob_flush();
     }
@@ -172,8 +189,11 @@ static bool win_ends(const char *kw)
     return w >= k && !memcmp(P.win + w - k, kw, k);
 }
 
+static volatile uint32_t s_parse_us;
+
 static void parse(const char *d, int len)
 {
+    int64_t pt0 = esp_timer_get_time();
     s_rx += len;
     for (int i = 0; i < len; i++) {
         uint8_t c = d[i];
@@ -206,11 +226,12 @@ static void parse(const char *d, int len)
         P.win[w] = c; P.win[w + 1] = 0;
         if (win_ends("\"data\":")) { P.st = 1; P.qn = 0; }
         else if (win_ends("\"outputTranscription\":{\"text\":")) { P.st = 1; P.qn = 3; }
-        else if (win_ends("\"setupComplete\"")) s_ready = true;
-        else if (win_ends("\"turnComplete\"")) { ob_flush(); s_done = true; }
+        else if (win_ends("\"setupComplete\"")) { mark(3); s_ready = true; }
+        else if (win_ends("\"turnComplete\"")) { mark(7); ob_flush(); s_done = true; }
         else if (win_ends("\"error\"")) ESP_LOGW(TAG, "server error: %.*s", len - i > 200 ? 200 : len - i, d + i);
     }
     ob_flush();
+    s_parse_us += (uint32_t)(esp_timer_get_time() - pt0);
 }
 
 /* ---------- tìm model hỗ trợ Live ---------- */
@@ -277,13 +298,19 @@ static void ws_ev(void *arg, esp_event_base_t base, int32_t id, void *data)
     esp_websocket_event_data_t *e = data;
     switch (id) {
     case WEBSOCKET_EVENT_CONNECTED:
+        mark(2);
         xTaskNotifyGive((TaskHandle_t)arg);
         break;
     case WEBSOCKET_EVENT_DATA:
-        if (e->op_code == 0x8) {
-            ESP_LOGW(TAG, "server closed: %.*s", e->data_len > 2 ? e->data_len - 2 : 0, e->data_ptr + 2);
-            s_err = true;
-            break;
+        /* esp_websocket_client 4.4 đôi khi gắn op_code=8 cho mảnh cuối của khung dữ liệu: chỉ coi là CLOSE thật
+         * khi mã đóng hợp lệ (1000..4999) và khung nhỏ; không thì xử lý như dữ liệu. */
+        if (e->op_code == 0x8 && e->payload_offset == 0 && e->data_len >= 2 && e->data_len <= 125) {
+            int code = ((uint8_t)e->data_ptr[0] << 8) | (uint8_t)e->data_ptr[1];
+            if (code >= 1000 && code <= 4999) {
+                ESP_LOGW(TAG, "server closed: code %d: %.*s", code, e->data_len > 2 ? e->data_len - 2 : 0, e->data_ptr + 2);
+                s_err = true;
+                break;
+            }
         }
         if (e->payload_offset == 0) { P.st = 0; P.qn = 0; P.win[0] = 0; P.esc = 0; }
         if (e->data_len > 0 && e->op_code != 0x9 && e->op_code != 0xA) parse(e->data_ptr, e->data_len);
@@ -333,14 +360,23 @@ static bool wait_flag(volatile bool *f, int ms)
     return *f;
 }
 
-/* 0 = xong, 1 = setup bị từ chối (thử model khác), 2 = lỗi khác */
-static int session(const char *key, const char *model, bool save)
+static bool s_open;                 /* phiên Live đang mở (dùng lại cho các câu hỏi sau) */
+static int64_t s_last_use;
+static char s_open_model[96];
+#define IDLE_CLOSE_US (60 * 1000000LL)
+
+static void close_session(void)
 {
-    static char uri[200], js[700], qe[640];
+    session_stop();
+    s_open = false;
+}
+
+/* Mở phiên: nối TLS + WS + setup. 0 = xong, 1 = setup bị từ chối (thử model khác), 2 = lỗi khác */
+static int open_session(const char *key, const char *model, bool save)
+{
+    static char uri[200], js[700];
     s_ready = s_done = s_err = false;
     memset(&P, 0, sizeof(P));
-    s_rx = 0;
-    cyd_audio_rec_begin("/sd/gemini.pcm");
     snprintf(uri, sizeof(uri), "wss://" HOST "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=%s", key);
     esp_websocket_client_config_t c = {
         .uri = uri,
@@ -352,10 +388,10 @@ static int session(const char *key, const char *model, bool save)
     };
     if (!cyd_heap_ok(24 * 1024, 16 * 1024)) {   /* TLS cần ~2x16 KB bộ đệm + dự phòng */
         set_status("Low memory");
-        cyd_audio_rec_end();
         return 2;
     }
     set_status("Connecting");
+    mark(1);
     heap_log("before ws");
     s_ws = esp_websocket_client_init(&c);
     esp_websocket_register_events(s_ws, WEBSOCKET_EVENT_ANY, ws_ev, xTaskGetCurrentTaskHandle());
@@ -364,7 +400,7 @@ static int session(const char *key, const char *model, bool save)
     bool up = false;
     for (int i = 0; i < 15 && !up; i++) { esp_task_wdt_reset(); up = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)); }
     if (!up) {
-        set_status("Error: connect"); session_stop(); cyd_audio_rec_end(); return 2;
+        set_status("Error: connect"); close_session(); return 2;
     }
     heap_log("ws up");
     int n = snprintf(js, sizeof(js),
@@ -372,57 +408,113 @@ static int session(const char *key, const char *model, bool save)
         "\"outputAudioTranscription\":{},\"systemInstruction\":{\"parts\":[{\"text\":\"%s\"}]}}}", model, PROMPT);
     esp_websocket_client_send_text(s_ws, js, n, pdMS_TO_TICKS(3000));
     if (!wait_flag(&s_ready, 15000)) {
-        ESP_LOGW(TAG, "setup failed for %s", model); session_stop(); cyd_audio_rec_end(); return 1;
+        ESP_LOGW(TAG, "setup failed for %s", model); close_session(); return 1;
     }
     if (save) cyd_set_put(NS, "model", model);
+    strncpy(s_open_model, model, sizeof(s_open_model) - 1);
+    s_open = true;
+    s_last_use = esp_timer_get_time();
+    return 0;
+}
+
+/* Một lượt hỏi trên phiên đang mở. 0 = xong, 2 = lỗi (phiên bị đóng nếu hỏng) */
+static int ask_turn(void)
+{
+    static char js[700], qe[640];
+    s_done = false;
+    s_rx = 0;
+    s_parse_us = 0;
+    memset(&P, 0, sizeof(P));
+    cyd_audio_stream_begin(AUDIO_RATE);
     json_esc(qe, sizeof(qe), s_q);
-    n = snprintf(js, sizeof(js),
+    int n = snprintf(js, sizeof(js),
         "{\"clientContent\":{\"turns\":[{\"role\":\"user\",\"parts\":[{\"text\":\"%s\"}]}],\"turnComplete\":true}}", qe);
     esp_websocket_client_send_text(s_ws, js, n, pdMS_TO_TICKS(3000));
+    mark(4);
     set_status("Thinking");
-    bool ok = wait_flag(&s_done, 60000);
-    vTaskDelay(pdMS_TO_TICKS(300));      /* phiên âm có thể đến ngay sau turnComplete */
-    heap_log("answer done");
-    session_stop();
-    size_t bytes = cyd_audio_rec_end();
-    ESP_LOGI(TAG, "rx %u B, text %u chars, audio %u samples", (unsigned)s_rx, (unsigned)s_ans_len, (unsigned)bytes);
-    if (!ok && !s_ans_len) { set_status("Error: no answer"); return 2; }
-    if (bytes) {
-        set_status("Speaking");
-        heap_log("play");
-        esp_task_wdt_delete(NULL);          /* phát tiếng chặn lâu (tới hàng chục giây) */
-        cyd_audio_play(AUDIO_RATE);
-        esp_task_wdt_add(NULL);
+    int64_t t0 = esp_timer_get_time();
+    bool spoke = false;
+    while (!s_done && !s_err && esp_timer_get_time() - t0 < 90000000LL) {
+        esp_task_wdt_reset();
+        if (!spoke && cyd_audio_playing()) { spoke = true; mark(8); set_status("Speaking"); }
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
+    bool ok = s_done;
+    if (ok) vTaskDelay(pdMS_TO_TICKS(120));      /* phiên âm có thể đến ngay sau turnComplete */
+    cyd_audio_stream_end();
+    heap_log("answer done");
+    ESP_LOGI(TAG, "rx %u B, text %u chars, audio %u samples", (unsigned)s_rx, (unsigned)s_ans_len, (unsigned)cyd_audio_samples());
+    if (!ok) close_session();                    /* phiên hỏng/treo: lần sau nối lại */
+    if (!ok && !s_ans_len) { if (!(T[1] == 0)) set_status("Error: no answer"); return 2; }
+    if (!spoke && cyd_audio_samples()) { spoke = true; mark(8); set_status("Speaking"); }
+    esp_task_wdt_delete(NULL);                   /* chờ phát nốt có thể lâu (hàng chục giây) */
+    cyd_audio_wait_done(120000);
+    esp_task_wdt_add(NULL);
+    mark(9);
+    s_last_use = esp_timer_get_time();
     set_status("Done");
+    {
+        uint32_t fm, fa, fn;
+        cyd_ui_frame_stats(&fm, &fa, &fn);
+#define D(i, j) ((T[i] && T[j]) ? (int)((T[j] - T[i]) / 1000) : -1)
+        ESP_LOGW(TAG, "CYDT ask ms: submit>conn %d conn>wsopen(TLS) %d wsopen>setup %d setup>sent %d sent>1stText %d sent>1stAudio %d sent>turnDone %d sent>playStart %d submit>1stText %d play-end>total %d | text %u chars, audio %u smp, underruns %u | rx %u B parse %u ms | ui frame max %u us avg %u us (%u)",
+                 D(0, 1), D(1, 2), D(2, 3), D(3, 4), D(4, 5), D(4, 6), D(4, 7), D(4, 8), D(0, 5), D(0, 9),
+                 (unsigned)s_ans_len, (unsigned)cyd_audio_samples(), (unsigned)cyd_audio_underruns(), (unsigned)s_rx, (unsigned)(s_parse_us / 1000), (unsigned)fm, (unsigned)fa, (unsigned)fn);
+    }
     return 0;
+}
+
+/* Bảo đảm có phiên mở (dùng model đã lưu; hỏng thì dò model khác). 0 = có phiên */
+static int ensure_session(const char *key)
+{
+    static char model[96];
+    if (s_open && !s_err) return 0;
+    if (s_open) close_session();
+    cyd_set_get(NS, "model", model, sizeof(model));
+    int r = 1;
+    if (*model) {
+        r = open_session(key, model, false);
+        if (r == 0) return 0;
+    }
+    if (r != 1) return 2;
+    set_status("Finding model");
+    if (!discover_models(key)) { set_status("Error: model list (key?)"); return 2; }
+    for (int i = 0; i < s_ncand; i++) {
+        if (!strcmp(s_cand[i], model)) continue;
+        ESP_LOGI(TAG, "trying %s", s_cand[i]);
+        r = open_session(key, s_cand[i], true);
+        if (r == 0) return 0;
+        if (r != 1) return 2;
+    }
+    set_status("Error: no usable model");
+    return 2;
 }
 
 static void run_question(void)
 {
-    static char key[64], model[96];
-    xSemaphoreTake(s_ans_mx, portMAX_DELAY);
-    s_ans_len = 0; s_ans[0] = 0; s_seq++;
-    xSemaphoreGive(s_ans_mx);
+    static char key[64];
     cyd_set_get(NS, "key", key, sizeof(key));
     if (!*key) { set_status("No API key"); return; }
     if (!cyd_net_ready()) { set_status("No Wi-Fi"); return; }
-    cyd_set_get(NS, "model", model, sizeof(model));
-    int r = 1;
-    if (*model) {
-        r = session(key, model, false);
-        if (r == 0) { set_status("Done"); return; }
+    if (ensure_session(key) != 0) return;
+    if (s_preonly) { set_status("Ready"); return; }      /* chỉ nối trước */
+    xSemaphoreTake(s_ans_mx, portMAX_DELAY);
+    s_ans_len = 0; s_ans[0] = 0; s_seq++;
+    xSemaphoreGive(s_ans_mx);
+    bool reused = T[1] == 0;
+    if (ask_turn() == 2 && reused && !s_ans_len && !cyd_audio_samples()) {   /* phiên cũ hỏng/bị đóng: nối lại, hỏi lại một lần */
+        ESP_LOGW(TAG, "reused session failed, reconnecting");
+        if (ensure_session(key) == 0) ask_turn();
     }
-    if (r != 1) return;
-    set_status("Finding model");
-    if (!discover_models(key)) { set_status("Error: model list (key?)"); return; }
-    for (int i = 0; i < s_ncand; i++) {
-        if (!strcmp(s_cand[i], model)) continue;
-        ESP_LOGI(TAG, "trying %s", s_cand[i]);
-        r = session(key, s_cand[i], true);
-        if (r != 1) return;
-    }
-    set_status("Error: no usable model");
+}
+
+void gemini_preconnect(void)
+{
+    if (s_busy || s_open || !cyd_net_ready() || !cyd_set_has(NS, "key")) return;
+    s_q[0] = 0;
+    s_preonly = true;
+    s_busy = true;
+    xSemaphoreGive(s_go);
 }
 
 static void gemini_task(void *arg)
@@ -430,8 +522,15 @@ static void gemini_task(void *arg)
     esp_task_wdt_add(NULL);
     for (;;) {
         esp_task_wdt_reset();
-        if (xSemaphoreTake(s_go, pdMS_TO_TICKS(1000)) != pdTRUE) continue;
+        if (xSemaphoreTake(s_go, pdMS_TO_TICKS(1000)) != pdTRUE) {
+            if (s_open && esp_timer_get_time() - s_last_use > IDLE_CLOSE_US) {   /* rảnh 60 s: trả RAM TLS */
+                close_session();
+                set_status("Idle");
+            }
+            continue;
+        }
         run_question();
+        s_preonly = false;
         s_busy = false;
     }
 }

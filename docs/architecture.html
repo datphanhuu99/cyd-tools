@@ -177,6 +177,14 @@ code{background:var(--line);padding:0 4px;border-radius:4px;font-size:13px}
 <tr><td>gemini: DRAM tĩnh / IRAM tĩnh (byte)</td><td>52 884 / 91 122</td><td>51 980 / 87 158</td><td>nav 39 236 / 88 834 · launcher 13 952 / 52 842 · comm 17 092 / 51 750 · sysmon 16 652 / 50 234</td></tr>
 <tr><td>gemini: heap rảnh sau một câu hỏi (release) / min</td><td>148 316 / 62 452</td><td>152 408 / 64 316</td><td>màn Wi-Fi + bàn phím tạo khi mở, huỷ khi đóng</td></tr>
 <tr><td colspan=4><b>Soak 32 câu hỏi liên tiếp</b> (build debug: heap poisoning + heartbeat; xen kẽ câu ngắn/dài + tải trang web sau mỗi câu): 32/32 trả lời Done, 32/32 trang đủ <code>&lt;/html&gt;</code>, không reset ngoài lần khởi động, không CYDHEAP/WDT. Heap rảnh khi rảnh: 148,1 KB sau câu đầu → 145,9 KB sau câu 32 (phẳng ≈145,2–145,9 KB từ câu ~10, không trôi); khối liên tục lớn nhất 110 580 B không đổi; heap min thấp nhất cả phiên 47,5 KB (đỉnh TLS, debug). Stack còn trống tối thiểu: lvgl 3276 · gemini 1732 · net 1584 · httpd 1600 · websocket 1988 · cydlink 3156. 2 lần <code>Error read data</code> của WebSocket trong 32 câu (câu trả lời vẫn Done).</td></tr>
+<tr><td colspan=4><b>Đợt 4 · độ trễ gemini</b> (đo 5 câu: 2 ngắn, 3 dài; ms, đo bằng dòng log <code>CYDT ask</code>)</td></tr>
+<tr><td>Nối TLS+WS mỗi câu hỏi</td><td>2 600–3 800</td><td>0 (dùng lại phiên; câu đầu 2 500, nối trước khi mở bàn phím)</td><td>phiên Live giữ mở, đóng sau 60 s rảnh</td></tr>
+<tr><td>Bắt đầu phát tiếng sau khi gửi câu hỏi</td><td>11 000–55 000 (đợi turnComplete + 1 000)</td><td>≈2 500–3 800</td><td>phát luồng, đệm 400 ms</td></tr>
+<tr><td>Câu ngắn: tổng thời gian</td><td>15 100–18 800</td><td>4 400–8 100</td><td></td></tr>
+<tr><td>Câu dài (10–12 s tiếng): tổng thời gian</td><td>41 700–60 500</td><td>15 500–26 000</td><td>Wi-Fi power-save tắt + TCP window 5760→14600 + AMPDU RX (BA 6) + RX buffer 8/16</td></tr>
+<tr><td>Thông lượng nhận audio</td><td>≈20 KB/s (0,3× tốc độ thật)</td><td>≈55 KB/s (gần 0,9×)</td><td>cần ≈64 KB/s để theo kịp thời gian thực; hụt thì dừng và đệm lại 400 ms</td></tr>
+<tr><td>Khung LVGL khi chữ về (max / trung bình)</td><td>138 ms / 0,5 ms</td><td>≈80–120 ms / 0,6–1,4 ms</td><td>nối chữ (<code>lv_label_ins_text</code>) thay vì set_text cả câu, tick 200 ms; spike còn do vẽ lại panel</td></tr>
+<tr><td>gemini: heap min khi 10 câu liên tiếp (phiên mở)</td><td>–</td><td>48,5 KB (heap rảnh phẳng 97 KB)</td><td>vòng đệm âm thanh 24 KB; TLS giữ trong lúc phiên mở</td></tr>
 <tr><td>LVGL dùng tối đa (đo ở pool 24 KB)</td><td colspan=3>gemini 4,1 KB · sysmon 7,7 KB · comm 6,9 KB · nav 2,8 KB</td></tr>
 </table>
 <p class="mut" style="margin:8px 0">Stack còn trống (high-water, byte; cấp → còn): lvgl 6144→3352 · gemini 8192→6008 (nay 4096 → 1912) · net 5120→2616 (nay 4096 → 1596) · httpd 8192→6320 (nay 5120 → 1920) · websocket 6144→1948 (giữ) · cydlink 4096→3112 · tiT 1952 · wifi 4172.</p>

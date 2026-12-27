@@ -17,7 +17,8 @@
 #include "freertos/task.h"
 
 static lv_obj_t *s_status, *s_panel, *s_ans, *s_ta, *s_send, *s_kb;
-static uint32_t s_seq_shown = ~0u;
+static size_t s_shown;
+static bool s_ans_hint;
 static char s_last_status[48];
 static volatile uint32_t s_ticks __attribute__((unused));
 
@@ -50,6 +51,7 @@ static void layout_main(void)
 
 static void layout_typing(void)
 {
+    gemini_preconnect();                 /* nối trước phiên Live lúc người dùng bắt đầu gõ */
     if (!kb_get()) return;
     lv_obj_add_flag(s_panel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
@@ -87,14 +89,25 @@ static void tick_cb(lv_timer_t *t)
         strncpy(s_last_status, top, sizeof(s_last_status) - 1);
         lv_label_set_text(s_status, top);
     }
-    uint32_t seq;
-    const char *a = gemini_answer_lock(&seq);
-    if (seq != s_seq_shown) {
-        s_seq_shown = seq;
-        lv_label_set_text(s_ans, a[0] ? a : "Type a question below.");   /* LVGL chép chuỗi */
-        lv_obj_scroll_to_y(s_panel, LV_COORD_MAX, LV_ANIM_OFF);
+    /* Chỉ nối phần chữ mới vào label (không set_text cả câu mỗi lần): khung hình nhẹ khi chữ đang về */
+    size_t len = gemini_answer_len();
+    if (len < s_shown) {                                  /* câu mới: xoá */
+        s_shown = 0;
+        lv_label_set_text(s_ans, "");
     }
-    gemini_answer_unlock();
+    if (len > s_shown) {
+        char part[160];
+        size_t n = gemini_answer_part(s_shown, part, sizeof(part));
+        if (n) {
+            if (s_shown == 0) lv_label_set_text(s_ans, part);
+            else lv_label_ins_text(s_ans, LV_LABEL_POS_LAST, part);
+            s_shown += n;
+            lv_obj_scroll_to_y(s_panel, LV_COORD_MAX, LV_ANIM_OFF);
+        }
+    } else if (len == 0 && s_shown == 0 && !s_ans_hint) {
+        s_ans_hint = true;
+        lv_label_set_text(s_ans, "Type a question below.");
+    }
 }
 
 #if CONFIG_GEMINI_HEARTBEAT
@@ -143,6 +156,7 @@ void app_main(void)
     lv_label_set_long_mode(s_ans, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_font(s_ans, &lv_font_montserrat_16, 0);
     lv_label_set_text(s_ans, "Type a question below.");
+    s_ans_hint = true;
 
     s_ta = lv_textarea_create(scr);
     lv_textarea_set_one_line(s_ta, true);
@@ -160,7 +174,7 @@ void app_main(void)
     cyd_net_ui_create(scr);
     cyd_net_ui_bind_keyboard(kb_get, s_ta, layout_main);
     layout_main();
-    lv_timer_create(tick_cb, 250, NULL);
+    lv_timer_create(tick_cb, 200, NULL);
     cyd_unlock();
 
     ESP_ERROR_CHECK(cyd_link_start(&(cyd_link_cfg_t){.id = "gemini", .line = cmds_line}));
