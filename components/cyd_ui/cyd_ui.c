@@ -48,12 +48,29 @@ static void flush_cb(lv_disp_drv_t *drv, const lv_area_t *a, lv_color_t *px)
 
 static void tick_cb(void *arg) { lv_tick_inc(5); }
 
+static volatile uint32_t s_frame_max_us, s_frame_sum_us, s_frame_n;
+
+/* Thời gian lv_timer_handler (vẽ + xử lý) từ lần đọc trước: max / trung bình (us), số lần. Đọc xong thì xoá. */
+void cyd_ui_frame_stats(uint32_t *max_us, uint32_t *avg_us, uint32_t *n)
+{
+    uint32_t m = s_frame_max_us, c = s_frame_n, sum = s_frame_sum_us;
+    s_frame_max_us = s_frame_sum_us = s_frame_n = 0;
+    if (max_us) *max_us = m;
+    if (avg_us) *avg_us = c ? sum / c : 0;
+    if (n) *n = c;
+}
+
 static void lvgl_task(void *arg)
 {
     int64_t last_flush = 0;
     for (;;) {
         cyd_lock(-1);
+        int64_t f0 = esp_timer_get_time();
         uint32_t wait = lv_timer_handler();
+        uint32_t fu = (uint32_t)(esp_timer_get_time() - f0);
+        if (fu > s_frame_max_us) s_frame_max_us = fu;
+        s_frame_sum_us += fu;
+        s_frame_n++;
 #if CONFIG_CYD_UI_MEMLOG
         static int64_t last_mem;
         if (esp_timer_get_time() - last_mem > 5000000) {

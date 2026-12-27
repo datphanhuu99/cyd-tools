@@ -31,6 +31,9 @@ bool cyd_touch_calibrate(void);
 bool cyd_touch_calibrated(void);
 bool cyd_touch_held(int ms); /* đang chạm liên tục ms mili-giây */
 
+/* Thống kê thời gian khung hình LVGL (us) từ lần đọc trước; đọc xong thì xoá. */
+void cyd_ui_frame_stats(uint32_t *max_us, uint32_t *avg_us, uint32_t *n);
+
 /* Dùng nội bộ cyd_ui */
 void cyd_touch_init(void);
 void cyd_touch_read(lv_indev_drv_t *drv, lv_indev_data_t *data);

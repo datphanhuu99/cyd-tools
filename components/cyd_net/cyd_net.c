@@ -254,6 +254,7 @@ esp_err_t cyd_net_start(const cyd_net_cfg_t *cfg)
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_ev, NULL);
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
+    esp_wifi_set_ps(WIFI_PS_NONE);          /* tắt modem-sleep: giảm trễ + tăng thông lượng (audio base64 ~64 KB/s) */
     xTaskCreatePinnedToCore(net_task, "net", 4096, NULL, 4, NULL, 0);
     return ESP_OK;
 }
