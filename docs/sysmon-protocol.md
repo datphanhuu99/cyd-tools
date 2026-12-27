@@ -12,7 +12,7 @@ Mở cổng với DTR = RTS = True (cả hai bật = mạch auto-reset không k�
 | `CYDRUN x.bin` | trong sysmon: `ERR not launcher` |
 
 Luồng của `scripts/sysmon-host.py`: ping → `PONG sysmon`: gửi số liệu; `PONG` (launcher): `CYDLS`, thiếu
-`sysmon.bin` thì `CYDPUT`, rồi `CYDRUN sysmon.bin` và ping lại; `PONG <khác>`: `CYDBOOT` rồi như launcher.
+`sysmon.bin` thì `CYDPUT`, rồi `CYDRUN sysmon.bin` và ping lại; `PONG <khác>`: để yên tool đó (chỉ với `--force-switch` mới `CYDBOOT` rồi như launcher).
 Khi đang gửi: cứ 5 dòng thì ping một lần; không thấy `PONG sysmon`, hoặc thấy `CYDL READY` / `rst:` (board vừa
 khởi động lại) → chỉ ping chờ: việc tự chuyển sang sysmon chỉ làm một lần khi vừa mở cổng (cắm cáp), để người dùng
 về menu launcher được; họ mở lại sysmon trên màn thì host gửi tiếp.

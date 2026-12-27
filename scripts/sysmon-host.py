@@ -8,7 +8,7 @@
 
 Cần: pip install pyserial (psutil không cần: đọc /proc, /sys, nvidia-smi).
 Board đang ở launcher -> CYDRUN sysmon.bin (chưa có trên thẻ thì đẩy --bin lên);
-đang ở tool khác có link -> CYDBOOT rồi như trên. Chỉ tự chuyển MỘT lần khi vừa mở cổng (cắm cáp):
+đang chạy tool khác -> để yên (--force-switch: CYDBOOT rồi như trên). Chỉ tự chuyển MỘT lần khi vừa mở cổng (cắm cáp):
 board rời sysmon sau đó (về menu launcher, reset) thì chỉ chờ, người dùng tự mở lại sysmon mới gửi tiếp.
 Giao thức: docs/sysmon-protocol.md
 """
@@ -304,6 +304,11 @@ def ensure_sysmon(link, a):
                 print(msg)
                 a._last = msg
             return False
+        if who and not a.force_switch:
+            # không ngắt tool người dùng đang chạy (vd sau khi mất nguồn board tự vào lại tool cũ)
+            a.no_switch = True
+            print(f"Board đang chạy {who}, không ép sang sysmon (--force-switch để ép)")
+            return False
         if who:
             print(f"Board đang chạy {who} -> CYDBOOT về launcher")
             link.write(b"CYDBOOT\n")
@@ -369,6 +374,7 @@ def main():
     ap.add_argument("-p", "--port", default="/dev/ttyUSB0")
     ap.add_argument("-i", "--interval", type=float, default=1.0, help="giây giữa hai lần gửi")
     ap.add_argument("--no-switch", action="store_true", help="không tự chuyển board sang sysmon")
+    ap.add_argument("--force-switch", action="store_true", help="đang chạy tool khác thì vẫn CYDBOOT rồi mở sysmon")
     ap.add_argument("--bin", default=DEFAULT_BIN, help="sysmon.bin để đẩy lên nếu thẻ chưa có")
     ap.add_argument("--once", action="store_true", help="in 1 dòng CYDSYS rồi thoát")
     ap.add_argument("-v", "--verbose", action="store_true")
